@@ -115,9 +115,9 @@ function renderStageColumn(stage, items, role) {
       </div>
       <div class="pip-col-body">
         ${stageItems.length > 0
-          ? stageItems.map(i => renderPipelineCard(i, role)).join('')
-          : '<div class="pip-empty">Tidak ada item pada tahap ini</div>'
-        }
+      ? stageItems.map(i => renderPipelineCard(i, role)).join('')
+      : '<div class="pip-empty">Tidak ada item pada tahap ini</div>'
+    }
       </div>
     </div>
   `;
@@ -233,9 +233,9 @@ export function attachPipelineEvents(renderApp, showToast) {
     document.querySelectorAll('.pip-move-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const pipId  = btn.dataset.pipId;
-        const dir    = btn.dataset.pipDir;
-        const item   = pipelineItems.find(i => i.id === pipId);
+        const pipId = btn.dataset.pipId;
+        const dir = btn.dataset.pipDir;
+        const item = pipelineItems.find(i => i.id === pipId);
         if (!item) return;
 
         const newStage = dir === 'next' ? nextStage(item.stage) : prevStage(item.stage);

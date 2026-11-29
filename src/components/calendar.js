@@ -1,9 +1,10 @@
 /**
- * Kalender Konten Dinamis — Yayasan Motivator Qur'an (5 Peran & Detail Berbasis Peran)
+ * Kalender Konten Dinamis — Yayasan Motivator Qur'an (5 Peran, Grid Seragam, Hapus & Sorotan Top-3)
  * - Ketua Tim: Kotak tanggal menampilkan jumlah konten, badge kategori, tema, serta bulatan progres divisi (✓ / ✕).
  * - Anggota Tim (Copywriter / Talent / Editor / Desain Grafis): Kotak bersih tanpa bulatan progres divisi,
- *   plus tombol "Ajukan Jadwal / Ide" (status Menunggu ACC Ketua).
- * - Klik kotak tanggal membuka modal detail berbeda untuk Ketua Tim vs Anggota Tim.
+ *   tabel jadwal terfilter khusus peran dia dengan 4 status personal (Belum, Lagi Proses, Revisi, Selesai).
+ * - Seluruh kotak tanggal seragam ukurannya (maks 2 kartu + pill "+X konten lagi").
+ * - 3 jadwal tayang terdekat yang belum dipublikasikan disorot dengan badge "Segera Tayang".
  */
 
 import {
@@ -15,13 +16,18 @@ import {
   getAllPlatforms,
   getAllCategories,
   getDisplayWorkflowStage,
+  isItemAssignedToRoleOrUser,
+  getPersonalStatusForRole,
 } from '../data/mockData.js';
 import {
   openNewContentModal,
   openDateScheduleModal,
   openContentWorkflowModal,
+  openDeleteContentConfirmModal,
 } from './contentModal.js';
 import { escapeHtml, normalizePlatformClass } from '../utils/helpers.js';
+
+const DEMO_TODAY_REF = '2026-10-16';
 
 let calState = {
   view: 'monthly',
@@ -67,7 +73,7 @@ function formatDateStr(d) {
 }
 
 function isTodayStr(dateStr) {
-  return dateStr === '2026-10-16';
+  return dateStr === DEMO_TODAY_REF;
 }
 
 function formatWeekLabel(base) {
@@ -127,7 +133,6 @@ function renderCellEventCard(item, isKetua) {
     `;
   }
 
-  // Tampilan Anggota Tim: Bersih tanpa bulatan progres divisi
   return `
     <div class="cal-cell-item is-member ${isPendingAcc ? 'is-pending-acc' : ''}">
       <div class="cal-cell-item-top">
@@ -160,12 +165,15 @@ function renderMonthly(items, role) {
     const isToday = isTodayStr(dateStr);
     const hasLate = dayItems.some(i => i.isOverdue);
     const hasAcc = dayItems.some(i => i.status === 'Menunggu ACC Ketua');
+    const isCompactStack = dayItems.length >= 2;
     const events = dayItems.slice(0, 2).map(it => renderCellEventCard(it, isKetua)).join('');
-    const more = dayItems.length > 2 ? `<div class="cal-more">+${dayItems.length - 2} konten lagi</div>` : '';
+    const more = dayItems.length > 2
+      ? `<button type="button" class="cal-more-pill" data-cal-date="${dateStr}" aria-label="Lihat semua ${dayItems.length} konten pada ${dateStr}">+${dayItems.length - 2} konten lagi</button>`
+      : '';
 
     cells += `
       <div
-        class="cal-cell cal-date-clickable ${isToday ? 'today' : ''} ${hasLate ? 'has-late' : ''} ${hasAcc ? 'has-pending-acc' : ''}"
+        class="cal-cell cal-date-clickable ${isToday ? 'today' : ''} ${hasLate ? 'has-late' : ''} ${hasAcc ? 'has-pending-acc' : ''} ${isCompactStack ? 'is-multi' : ''}"
         data-cal-date="${dateStr}"
         role="button"
         tabindex="0"
@@ -175,7 +183,8 @@ function renderMonthly(items, role) {
           <span class="cal-date-num ${isToday ? 'today-badge' : ''}">${d}</span>
           ${dayItems.length > 0 ? `<span class="cal-count-pill">${dayItems.length} Konten</span>` : ''}
         </div>
-        <div class="cal-cell-events">${events}${more}</div>
+        <div class="cal-cell-events">${events}</div>
+        ${more}
       </div>
     `;
   }
@@ -296,11 +305,48 @@ function renderDaily(items, role) {
   `;
 }
 
-function renderContentList(items, role) {
+function getMonthlySortedSchedule(items, user) {
+  const year = calState.focusDate.getFullYear();
+  const monthPrefix = `${year}-${String(calState.focusDate.getMonth() + 1).padStart(2, '0')}`;
+
+  // Filter 1 bulan aktif + filter khusus peran login (Ketua Tim = semua; Anggota = hanya yg menugaskan perannya)
+  const scoped = items.filter(item => {
+    const inMonth = String(item.pubDate || '').startsWith(monthPrefix);
+    const assigned = isItemAssignedToRoleOrUser(item, user);
+    return inMonth && assigned;
+  });
+
+  // Urutkan jadwal tayang terdekat yang belum dipublikasikan di atas, lalu urutan tanggal tayang menaik
+  const sorted = [...scoped].sort((a, b) => {
+    const aPub = a.status === 'Dipublikasikan';
+    const bPub = b.status === 'Dipublikasikan';
+    if (aPub !== bPub) return aPub ? 1 : -1;
+
+    const aUpcoming = a.pubDate >= DEMO_TODAY_REF;
+    const bUpcoming = b.pubDate >= DEMO_TODAY_REF;
+    if (!aPub && !bPub && aUpcoming !== bUpcoming) return aUpcoming ? -1 : 1;
+
+    return String(a.pubDate || '').localeCompare(String(b.pubDate || ''));
+  });
+
+  // 3 jadwal terdekat yang belum dipublikasikan mendapat highlight Urgent Reminder
+  const unpublished = sorted.filter(i => i.status !== 'Dipublikasikan');
+  const upcomingFromToday = unpublished.filter(i => i.pubDate >= DEMO_TODAY_REF);
+  const urgentPool = upcomingFromToday.length >= 3 ? upcomingFromToday : unpublished;
+  const urgentIds = new Set(urgentPool.slice(0, 3).map(i => i.id));
+
+  return { sorted, urgentIds };
+}
+
+function renderContentList(items, user) {
+  const role = user?.role || ROLES.COPYWRITER;
   const isKetua = role === ROLES.KETUA_TIM;
-  if (items.length === 0) {
-    return `<div class="cal-empty-state">Tidak ada konten yang cocok dengan filter aktif.</div>`;
+  const { sorted, urgentIds } = getMonthlySortedSchedule(items, user);
+
+  if (sorted.length === 0) {
+    return `<div class="cal-empty-state">Tidak ada jadwal konten pada bulan ini yang ditugaskan untuk peran <strong>${escapeHtml(role)}</strong>.</div>`;
   }
+
   return `
     <div class="table-scroll-wrap">
       <div class="content-list-table">
@@ -310,30 +356,53 @@ function renderContentList(items, role) {
           <span>KATEGORI</span>
           <span>TGL PRODUKSI</span>
           <span>TGL TAYANG</span>
-          <span>STATUS</span>
+          <span>${isKetua ? 'STATUS TAHAP' : 'STATUS SAYA'}</span>
           <span>AKSI</span>
         </div>
-        ${items.map(item => `
-          <div class="content-list-row">
-            <div class="content-list-title">
-              ${escapeHtml(item.title)}
-              ${isKetua ? renderDivisionDots(item) : ''}
+        ${sorted.map(item => {
+          const isUrgent = urgentIds.has(item.id);
+          const personalSt = !isKetua ? getPersonalStatusForRole(item, role) : null;
+          const statusLabel = isKetua ? getDisplayWorkflowStage(item) : personalSt.label;
+          const statusCls = isKetua ? item.statusClass : personalSt.cssClass;
+
+          return `
+            <div class="content-list-row ${isUrgent ? 'is-urgent-upcoming' : ''}">
+              <div class="content-list-title">
+                <div class="cl-title-line">
+                  <span>${escapeHtml(item.title)}</span>
+                  ${isUrgent ? `<span class="cal-urgent-badge">Segera Tayang</span>` : ''}
+                </div>
+                ${isKetua ? renderDivisionDots(item) : ''}
+              </div>
+              <div><span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span></div>
+              <div class="cl-muted" data-label="Kategori"><span class="cal-cat-badge ${catClassOf(item.category)}">${escapeHtml(item.category)}</span></div>
+              <div class="cl-muted" data-label="Produksi">${escapeHtml(item.prodDate)}</div>
+              <div class="cl-muted ${item.isOverdue || isUrgent ? 'cl-late' : ''}" data-label="Tayang">
+                <strong>${escapeHtml(item.pubDate)}</strong>
+              </div>
+              <div>
+                <span class="status-pill ${statusCls}">${isKetua && item.isOverdue ? '⚑ ' : ''}${escapeHtml(statusLabel)}</span>
+              </div>
+              <div class="cl-row-actions">
+                <button type="button" class="btn-secondary cl-act-btn" data-cal-date="${escapeHtml(item.pubDate)}">
+                  Detail
+                </button>
+                <button type="button" class="btn-secondary cl-act-btn" data-cal-id="${escapeHtml(item.id)}">
+                  ${isKetua ? 'Kelola' : 'Kerja'}
+                </button>
+                <button
+                  type="button"
+                  class="btn-delete-soft cl-del-btn"
+                  data-cal-delete="${escapeHtml(item.id)}"
+                  title="Hapus konten ${escapeHtml(item.title)}"
+                  aria-label="Hapus konten ${escapeHtml(item.title)}"
+                >
+                  <span aria-hidden="true">🗑</span> Hapus
+                </button>
+              </div>
             </div>
-            <div><span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span></div>
-            <div class="cl-muted" data-label="Kategori">${escapeHtml(item.category)}</div>
-            <div class="cl-muted" data-label="Produksi">${escapeHtml(item.prodDate)}</div>
-            <div class="cl-muted ${item.isOverdue ? 'cl-late' : ''}" data-label="Tayang">${escapeHtml(item.pubDate)}</div>
-            <div><span class="status-pill ${item.statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(getDisplayWorkflowStage(item))}</span></div>
-            <div style="display:flex;gap:6px;">
-              <button type="button" class="btn-secondary" data-cal-date="${escapeHtml(item.pubDate)}" style="padding:4px 9px;font-size:11px;">
-                Detail
-              </button>
-              <button type="button" class="btn-secondary" data-cal-id="${escapeHtml(item.id)}" style="padding:4px 9px;font-size:11px;">
-                ${isKetua ? 'Kelola' : 'Kerja'}
-              </button>
-            </div>
-          </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
     </div>
   `;
@@ -380,6 +449,8 @@ export function renderCalendar() {
   ].filter(Boolean).length;
 
   const pendingAccCount = calendarItems.filter(i => i.status === 'Menunggu ACC Ketua').length;
+  const monthLabel = calState.focusDate.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+  const { sorted: monthlyTableItems } = getMonthlySortedSchedule(filtered, user);
 
   const scopeDesc = isKetua
     ? `Kendali penuh jadwal, progres 4 divisi (✓/✕), dan ACC usulan tim · ${filtered.length} dari ${calendarItems.length} konten${pendingAccCount > 0 ? ` · ${pendingAccCount} menunggu ACC` : ''}`
@@ -430,23 +501,27 @@ export function renderCalendar() {
       </div>
     </div>
 
-    <!-- Content List Table -->
+    <!-- Content List Table (1 Bulan · Terurut Tanggal Tayang Terdekat · Filter Peran & 4 Status Personal) -->
     <div class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2>Daftar Konten Terjadwal (${escapeHtml(role)})</h2>
-          <p>Klik <strong>Detail</strong> untuk melihat tabel progres tanggal terkait, atau <strong>${isKetua ? 'Kelola' : 'Kerja'}</strong> untuk ruang kerja konten.</p>
+          <h2>Daftar Konten Terjadwal — ${escapeHtml(monthLabel)} (${escapeHtml(role)})</h2>
+          <p>
+            ${isKetua
+              ? 'Menampilkan seluruh jadwal 1 bulan urut dari tanggal tayang terdekat. 3 jadwal paling dekat disorot sebagai pengingat <strong>Segera Tayang</strong>.'
+              : `Hanya menampilkan konten yang menugaskan peran <strong>${escapeHtml(role)}</strong> dengan 4 status personal (Belum, Lagi Proses, Revisi, Selesai) + sorotan 3 jadwal terdekat.`}
+          </p>
         </div>
-        <span class="demo-badge">${filtered.length} ITEM</span>
+        <span class="demo-badge">${monthlyTableItems.length} ITEM</span>
       </div>
-      ${renderContentList(filtered, role)}
+      ${renderContentList(filtered, user)}
     </div>
 
     <div class="demo-banner">
       <span class="demo-banner-icon">✳</span>
       <div class="demo-banner-content">
         <strong>Kalender Konten Dinamis & 5 Peran — Simulasi Lokal</strong>
-        <p>Platform baru, kategori baru, daftar orang per peran, pengajuan ACC, serta progres divisi tersimpan di <code>localStorage</code> browser.</p>
+        <p>Platform baru, kategori baru, daftar orang per peran, penghapusan permanen, pengajuan ACC, serta progres divisi tersimpan di <code>localStorage</code> browser.</p>
       </div>
       <span class="demo-badge">SIMULASI</span>
     </div>
@@ -497,7 +572,7 @@ export function attachCalendarEvents(renderApp, showToast) {
     renderApp();
   });
 
-  // Klik kotak tanggal -> buka modal detail tanggal berbasis peran
+  // Klik kotak tanggal atau "+X konten lagi" -> buka modal detail tanggal berbasis peran
   document.querySelectorAll('[data-cal-date]').forEach(el => {
     const openDetail = () => {
       const dateStr = el.dataset.calDate;
@@ -506,8 +581,7 @@ export function attachCalendarEvents(renderApp, showToast) {
       }
     };
     el.addEventListener('click', (e) => {
-      // Jangan bentrok jika mengklik tombol anak data-cal-id
-      if (e.target instanceof HTMLElement && e.target.closest('[data-cal-id]')) return;
+      if (e.target instanceof HTMLElement && (e.target.closest('[data-cal-id]') || e.target.closest('[data-cal-delete]'))) return;
       openDetail();
     });
     el.addEventListener('keydown', (e) => {
@@ -523,6 +597,14 @@ export function attachCalendarEvents(renderApp, showToast) {
     el.addEventListener('click', (e) => {
       e.stopPropagation();
       openContentWorkflowModal(el.dataset.calId, renderApp, showToast);
+    });
+  });
+
+  // Klik tombol Hapus pada tabel Daftar Konten Terjadwal
+  document.querySelectorAll('[data-cal-delete]').forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDeleteContentConfirmModal(el.dataset.calDelete, renderApp, showToast);
     });
   });
 

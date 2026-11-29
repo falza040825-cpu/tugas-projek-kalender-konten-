@@ -877,13 +877,85 @@ export function getDisplayWorkflowStage(item) {
   return st;
 }
 
+export function getRoleKeyForRole(role) {
+  if (role === ROLES.COPYWRITER) return 'copywriter';
+  if (role === ROLES.TALENT) return 'talent';
+  if (role === ROLES.EDITOR) return 'editor';
+  if (role === ROLES.DESAIN_GRAFIS) return 'desainGrafis';
+  return null;
+}
+
+export function isItemAssignedToRoleOrUser(item, user) {
+  if (!item || !user) return false;
+  if (user.role === ROLES.KETUA_TIM) return true;
+  const roleKey = getRoleKeyForRole(user.role);
+  if (!roleKey) return false;
+  const slot = item.assignedTeam?.[roleKey];
+  if (!slot || !slot.enabled) return false;
+  return true;
+}
+
+export function getPersonalStatusForRole(item, role) {
+  const roleKey = getRoleKeyForRole(role);
+  if (!roleKey) {
+    return { label: getDisplayWorkflowStage(item), cssClass: item.statusClass || 'st-idea' };
+  }
+  const slot = item.assignedTeam?.[roleKey];
+  const st = item.status;
+
+  // 1. Revisi (Merah Terang — selalu prioritas jika dikembalikan Ketua Tim untuk perbaikan)
+  const hasRevisionNote = String(item.notes || '').toLowerCase().includes('revisi');
+  if (roleKey === 'copywriter' && st === 'Revisi Naskah') {
+    return { label: 'Revisi', cssClass: 'st-personal-revision' };
+  }
+  if (hasRevisionNote && (
+    (roleKey === 'editor' && ['Siap Edit', 'Proses Editor'].includes(st)) ||
+    (roleKey === 'desainGrafis' && ['Siap Edit', 'Proses Desain Grafis'].includes(st)) ||
+    (roleKey === 'talent' && st === 'Proses Talent')
+  )) {
+    return { label: 'Revisi', cssClass: 'st-personal-revision' };
+  }
+
+  // 2. Selesai (Hijau)
+  if (slot?.done || ['Siap Tayang', 'Dipublikasikan'].includes(st)) {
+    return { label: 'Selesai', cssClass: 'st-personal-done' };
+  }
+  if (st === 'Menunggu Review' && (roleKey === 'copywriter' || roleKey === 'talent')) {
+    return { label: 'Selesai', cssClass: 'st-personal-done' };
+  }
+
+  // 3. Lagi Proses (Kuning / Amber)
+  if (st !== 'Menunggu ACC Ketua') {
+    if (roleKey === 'copywriter' && ['Ide', 'Perlu Naskah', 'Proses Copywriter'].includes(st)) {
+      return { label: 'Lagi Proses', cssClass: 'st-personal-progress' };
+    }
+    if (roleKey === 'talent') {
+      const cwDoneOrOff = !item.assignedTeam?.copywriter?.enabled || item.assignedTeam?.copywriter?.done;
+      if (st === 'Proses Talent' || (cwDoneOrOff && ['Siap Edit', 'Perlu Naskah'].includes(st))) {
+        return { label: 'Lagi Proses', cssClass: 'st-personal-progress' };
+      }
+    }
+    if (roleKey === 'editor' && ['Siap Edit', 'Proses Editor'].includes(st)) {
+      return { label: 'Lagi Proses', cssClass: 'st-personal-progress' };
+    }
+    if (roleKey === 'desainGrafis' && (st === 'Proses Desain Grafis' || (st === 'Siap Edit' && !item.assignedTeam?.editor?.enabled))) {
+      return { label: 'Lagi Proses', cssClass: 'st-personal-progress' };
+    }
+  }
+
+  // 4. Belum (Abu-abu / Merah redup)
+  return { label: 'Belum', cssClass: 'st-personal-todo' };
+}
+
 function buildDefaultAssignedTeam(item) {
   const isFeedCarousel =
     item.id === 'cnt-02' ||
     item.id === 'cnt-04' ||
     item.id === 'cnt-10';
-  const cwDone = Boolean((item.script && item.script.trim()) && (item.caption && item.caption.trim())) ||
-    ['Siap Edit', 'Proses Editor', 'Proses Desain Grafis', 'Menunggu Review', 'Siap Tayang', 'Dipublikasikan'].includes(item.status);
+  const cwDone = item.status !== 'Revisi Naskah' && (
+    Boolean((item.script && item.script.trim()) && (item.caption && item.caption.trim())) ||
+    ['Siap Edit', 'Proses Editor', 'Proses Desain Grafis', 'Menunggu Review', 'Siap Tayang', 'Dipublikasikan'].includes(item.status)
+  );
   const rawDone = Boolean(item.rawFootageUrl && item.rawFootageUrl.trim()) &&
     ['Siap Edit', 'Proses Editor', 'Menunggu Review', 'Siap Tayang', 'Dipublikasikan'].includes(item.status);
   const outDone = Boolean(item.outputUrl && item.outputUrl.trim()) ||
@@ -1693,6 +1765,27 @@ export function approveScheduleProposal(id) {
   return item;
 }
 
+export function deleteContentItem(id) {
+  const idx = contentItems.findIndex(c => c.id === id);
+  if (idx === -1) return { ok: false, error: 'Konten tidak ditemukan.' };
+  const [removed] = contentItems.splice(idx, 1);
+  const actor = getCurrentUser();
+
+  pushActivityAndNotification({
+    actor,
+    action: 'menghapus konten dari kalender & alur produksi',
+    target: removed.title,
+    notifType: 'revision',
+    notifIcon: '🗑',
+    notifTitle: 'Konten dihapus dari jadwal',
+    notifBody: `${actor?.name || 'Tim'} menghapus "${removed.title}" secara permanen dari kalender, alur produksi, dan daftar tugas.`,
+    notifRoute: 'Kalender konten',
+  });
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return { ok: true, removed };
+}
+
 export function rejectScheduleProposal(id, note = '') {
   const item = contentItems.find(c => c.id === id);
   if (!item) return null;
@@ -1870,8 +1963,10 @@ export function reviewByKetuaTim({ id, decision, revisionTarget = 'editor', revi
     if (cleanNote) item.notes = `Revisi Ketua Tim: ${cleanNote}`;
     if (revisionTarget === 'copywriter') {
       item.status = 'Revisi Naskah';
+      if (item.assignedTeam?.copywriter) item.assignedTeam.copywriter.done = false;
     } else {
       item.status = 'Siap Edit';
+      if (item.assignedTeam?.editor) item.assignedTeam.editor.done = false;
     }
     pushActivityAndNotification({
       actor,

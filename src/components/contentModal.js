@@ -26,6 +26,7 @@ import {
   computeAutoInitialStatus,
   getDisplayWorkflowStage,
   createContentItem,
+  deleteContentItem,
   approveScheduleProposal,
   rejectScheduleProposal,
   updateCopywriterWork,
@@ -95,6 +96,76 @@ function renderRolePeopleOptions(roleKey, selected = '') {
     ...people.map(name => `<option value="${escapeHtml(name)}" ${name === chosen ? 'selected' : ''}>${escapeHtml(name)}</option>`),
     `<option value="__add_person__">＋ Tambah Orang...</option>`,
   ].join('');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Konfirmasi Hapus Konten Permanen (Kalender, Alur Produksi, Daftar Tugas)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export function openDeleteContentConfirmModal(itemId, renderApp, showToast, onAfterDelete = null) {
+  const modalContainer = document.querySelector('#modal-container');
+  const item = contentItems.find(c => c.id === itemId);
+  if (!modalContainer || !item) return;
+
+  modalContainer.innerHTML = `
+    <div class="modal-backdrop" id="delete-content-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-content-title">
+      <div class="panel modal-card" style="width:min(440px,100%);">
+        <button type="button" class="modal-close-btn" id="close-del-content" aria-label="Tutup konfirmasi hapus">✕</button>
+        <span class="eyebrow" style="color:#FCA5A5;">KONFIRMASI HAPUS KONTEN</span>
+        <h2 id="delete-content-title" style="font-size:19px;margin:6px 0 8px;">Hapus Konten Ini?</h2>
+        <p style="font-size:12.5px;color:var(--color-ink-secondary);line-height:1.55;margin-bottom:14px;">
+          Yakin ingin menghapus konten ini dari kalender dan alur produksi?
+        </p>
+
+        <div class="detail-kv-grid" style="margin-bottom:16px;">
+          <div>
+            <span class="filter-label">TEMA KONTEN</span>
+            <strong>${escapeHtml(item.title)}</strong>
+          </div>
+          <div>
+            <span class="filter-label">PLATFORM &amp; TAYANG</span>
+            <strong>${escapeHtml(item.platform)} · ${escapeHtml(item.pubDate)}</strong>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" id="cancel-del-content">Batal</button>
+          <button type="button" class="btn-delete-soft" id="confirm-del-content">
+            <span aria-hidden="true">🗑</span> Ya, Hapus Konten
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.querySelector('#cancel-del-content')?.focus();
+
+  const onKeyDown = (e) => { if (e.key === 'Escape') close(); };
+  const close = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    modalContainer.innerHTML = '';
+  };
+
+  document.addEventListener('keydown', onKeyDown);
+  document.querySelector('#close-del-content')?.addEventListener('click', close);
+  document.querySelector('#cancel-del-content')?.addEventListener('click', close);
+  document.querySelector('#delete-content-backdrop')?.addEventListener('click', (e) => {
+    if (e.target.id === 'delete-content-backdrop') close();
+  });
+
+  document.querySelector('#confirm-del-content')?.addEventListener('click', () => {
+    const res = deleteContentItem(item.id);
+    close();
+    if (!res.ok) {
+      showToast(res.error || 'Gagal menghapus konten.');
+      return;
+    }
+    showToast(`Konten "${item.title}" berhasil dihapus dari kalender, alur produksi, dan daftar tugas.`);
+    renderApp();
+    if (typeof onAfterDelete === 'function') {
+      onAfterDelete();
+    }
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -700,6 +771,9 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
             Status Saat Ini: <strong>${escapeHtml(currentStageLabel)}</strong>
           </span>
           <div class="cal-detail-foot-actions">
+            <button type="button" class="btn-delete-soft cal-del-item-btn" data-delete-content="${escapeHtml(item.id)}" aria-label="Hapus konten ${escapeHtml(item.title)}">
+              <span aria-hidden="true">🗑</span> Hapus
+            </button>
             <button type="button" class="btn-secondary cal-open-wf-btn" data-open-wf="${escapeHtml(item.id)}">
               Kelola Konten
             </button>
@@ -751,9 +825,14 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
         </div>
         <div class="cal-detail-card-foot">
           <span class="filter-summary-chip">Status: ${escapeHtml(getDisplayWorkflowStage(item))}</span>
-          <button type="button" class="btn-secondary cal-open-wf-btn" data-open-wf="${escapeHtml(item.id)}">
-            Buka Ruang Kerja →
-          </button>
+          <div class="cal-detail-foot-actions">
+            <button type="button" class="btn-delete-soft cal-del-item-btn" data-delete-content="${escapeHtml(item.id)}" aria-label="Hapus konten ${escapeHtml(item.title)}">
+              <span aria-hidden="true">🗑</span> Hapus
+            </button>
+            <button type="button" class="btn-secondary cal-open-wf-btn" data-open-wf="${escapeHtml(item.id)}">
+              Buka Ruang Kerja →
+            </button>
+          </div>
         </div>
       </article>
     `;
@@ -830,6 +909,15 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
         renderApp();
         openDateScheduleModal(dateStr, renderApp, showToast);
       }
+    });
+  });
+
+  // Hapus Konten dari Modal Detail Tanggal
+  document.querySelectorAll('[data-delete-content]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.deleteContent;
+      closeModal();
+      openDeleteContentConfirmModal(id, renderApp, showToast);
     });
   });
 
@@ -1164,7 +1252,12 @@ export function openContentWorkflowModal(itemId, renderApp, showToast) {
         <div id="wf-ketua-error" class="form-error" role="alert" style="display:none;"></div>
 
         <div class="modal-footer wf-footer-between">
-          <button type="button" id="close-wf-cancel" class="btn-secondary">Tutup</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" id="close-wf-cancel" class="btn-secondary">Tutup</button>
+            <button type="button" id="btn-wf-delete-content" class="btn-delete-soft">
+              <span aria-hidden="true">🗑</span> Hapus
+            </button>
+          </div>
           <button type="submit" class="btn-primary">Simpan Pengaturan Konten</button>
         </div>
       </form>
@@ -1326,6 +1419,11 @@ export function openContentWorkflowModal(itemId, renderApp, showToast) {
 
   // Ketua Tim bindings
   if (role === ROLES.KETUA_TIM) {
+    document.querySelector('#btn-wf-delete-content')?.addEventListener('click', () => {
+      closeModal();
+      openDeleteContentConfirmModal(item.id, renderApp, showToast);
+    });
+
     document.querySelector('#btn-wf-acc-approve')?.addEventListener('click', () => {
       const updated = approveScheduleProposal(item.id);
       closeModal();
