@@ -33,7 +33,9 @@ function getActiveChannel() {
 function getRoleBadgeClass(role) {
   if (role === ROLES.KETUA_TIM) return 'chat-role-ketua';
   if (role === ROLES.COPYWRITER) return 'chat-role-copywriter';
+  if (role === ROLES.TALENT) return 'chat-role-talent';
   if (role === ROLES.EDITOR) return 'chat-role-editor';
+  if (role === ROLES.DESAIN_GRAFIS) return 'chat-role-design';
   return 'chat-role-default';
 }
 

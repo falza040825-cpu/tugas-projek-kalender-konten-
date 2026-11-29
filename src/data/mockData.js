@@ -10,18 +10,63 @@ import { formatShortDateId, formatScheduleTileDate } from '../utils/helpers.js';
 export const ROLES = {
   KETUA_TIM: 'Ketua Tim',
   COPYWRITER: 'Copywriter',
+  TALENT: 'Talent',
   EDITOR: 'Editor',
+  DESAIN_GRAFIS: 'Desain Grafis',
 };
 
 export const availableRoles = [
   ROLES.KETUA_TIM,
   ROLES.COPYWRITER,
+  ROLES.TALENT,
   ROLES.EDITOR,
+  ROLES.DESAIN_GRAFIS,
 ];
 
 export const INVITABLE_ROLES = [
   ROLES.COPYWRITER,
+  ROLES.TALENT,
   ROLES.EDITOR,
+  ROLES.DESAIN_GRAFIS,
+];
+
+export const TEAM_ROLE_DEFS = [
+  {
+    key: 'copywriter',
+    role: ROLES.COPYWRITER,
+    label: 'Copywriter',
+    color: '#EF4444',
+    colorName: 'Merah',
+    statusLabel: 'Proses Copywriter',
+    deliverableLabel: 'Script / Caption',
+  },
+  {
+    key: 'talent',
+    role: ROLES.TALENT,
+    label: 'Talent',
+    color: '#F59E0B',
+    colorName: 'Kuning',
+    statusLabel: 'Proses Talent',
+    deliverableLabel: 'Video Mentah (Raw)',
+  },
+  {
+    key: 'editor',
+    role: ROLES.EDITOR,
+    label: 'Editor',
+    color: '#10B981',
+    colorName: 'Hijau',
+    statusLabel: 'Proses Editor',
+    deliverableLabel: 'Video Hasil Edit',
+  },
+  {
+    key: 'desainGrafis',
+    role: ROLES.DESAIN_GRAFIS,
+    label: 'Desain Grafis',
+    color: '#3B82F6',
+    colorName: 'Biru',
+    statusLabel: 'Proses Desain Grafis',
+    deliverableLabel: 'Hasil Desain Feed',
+  },
 ];
 
 export const MEMBER_STATUSES = {
@@ -34,20 +79,32 @@ export const ROLE_META = {
   [ROLES.KETUA_TIM]: {
     label: 'Ketua Tim (Super Admin)',
     shortLabel: 'Ketua Tim',
-    summary: 'Akses penuh kalender, buat ide, assign tim, approval akhir, anggota & laporan.',
+    summary: 'Akses penuh kalender, buat ide, assign tim, ACC jadwal, approval akhir, anggota & laporan.',
     pillClass: 'role-admin',
   },
   [ROLES.COPYWRITER]: {
     label: 'Copywriter',
     shortLabel: 'Copywriter',
-    summary: 'Produksi script & caption, kirim tugas ke status "Siap Edit".',
+    summary: 'Produksi script & caption, kirim tugas ke tahap berikutnya atau ajukan ide ke Ketua Tim.',
     pillClass: 'role-creative',
+  },
+  [ROLES.TALENT]: {
+    label: 'Talent',
+    shortLabel: 'Talent',
+    summary: 'Pengambilan video mentah (shooting/voice-over) sesuai naskah & arahan konten.',
+    pillClass: 'role-talent',
   },
   [ROLES.EDITOR]: {
     label: 'Editor',
     shortLabel: 'Editor',
-    summary: 'Proses item "Siap Edit" (raw footage + naskah), tempel output & kirim "Menunggu Review".',
+    summary: 'Proses item "Siap Edit" (video mentah + naskah), tempel output & kirim "Menunggu Review".',
     pillClass: 'role-reviewer',
+  },
+  [ROLES.DESAIN_GRAFIS]: {
+    label: 'Desain Grafis',
+    shortLabel: 'Desain Grafis',
+    summary: 'Produksi desain feed, carousel, thumbnail & materi visual sesuai naskah dan brief.',
+    pillClass: 'role-design',
   },
 };
 
@@ -66,6 +123,7 @@ export const ROLE_PERMISSIONS = {
       'Dokumen SOT',
     ],
     canCreateContent: true,
+    canProposeContent: true,
     canAssign: true,
     canApprove: true,
     canManageUsers: true,
@@ -85,11 +143,32 @@ export const ROLE_PERMISSIONS = {
       'Dokumen SOT',
     ],
     canCreateContent: false,
+    canProposeContent: true,
     canAssign: false,
     canApprove: false,
     canManageUsers: false,
     canViewReports: false,
     canEditScript: true,
+    canEditOutput: false,
+  },
+  [ROLES.TALENT]: {
+    allowedRoutes: [
+      'Overview',
+      'Kalender konten',
+      'Alur produksi',
+      'Manajemen tugas',
+      'Aset & file',
+      'Notifikasi',
+      'Diskusi Tim',
+      'Dokumen SOT',
+    ],
+    canCreateContent: false,
+    canProposeContent: true,
+    canAssign: false,
+    canApprove: false,
+    canManageUsers: false,
+    canViewReports: false,
+    canEditScript: false,
     canEditOutput: false,
   },
   [ROLES.EDITOR]: {
@@ -104,6 +183,27 @@ export const ROLE_PERMISSIONS = {
       'Dokumen SOT',
     ],
     canCreateContent: false,
+    canProposeContent: true,
+    canAssign: false,
+    canApprove: false,
+    canManageUsers: false,
+    canViewReports: false,
+    canEditScript: false,
+    canEditOutput: true,
+  },
+  [ROLES.DESAIN_GRAFIS]: {
+    allowedRoutes: [
+      'Overview',
+      'Kalender konten',
+      'Alur produksi',
+      'Manajemen tugas',
+      'Aset & file',
+      'Notifikasi',
+      'Diskusi Tim',
+      'Dokumen SOT',
+    ],
+    canCreateContent: false,
+    canProposeContent: true,
     canAssign: false,
     canApprove: false,
     canManageUsers: false,
@@ -127,23 +227,33 @@ export function canAccessRoute(role, route) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const WORKFLOW_STATUSES = [
+  'Menunggu ACC Ketua',
   'Ide',
   'Perlu Naskah',
+  'Proses Copywriter',
   'Revisi Naskah',
+  'Proses Talent',
   'Siap Edit',
+  'Proses Editor',
+  'Proses Desain Grafis',
   'Menunggu Review',
   'Siap Tayang',
   'Dipublikasikan',
 ];
 
 export const STATUS_TO_META = {
-  'Ide':              { stage: 'ide',       statusClass: 'st-idea' },
-  'Perlu Naskah':     { stage: 'naskah',    statusClass: 'st-script' },
-  'Revisi Naskah':    { stage: 'revisi',    statusClass: 'st-revision' },
-  'Siap Edit':        { stage: 'siap-edit', statusClass: 'st-ready-edit' },
-  'Menunggu Review':  { stage: 'review',    statusClass: 'st-wait-review' },
-  'Siap Tayang':      { stage: 'siap',      statusClass: 'st-ready' },
-  'Dipublikasikan':   { stage: 'published', statusClass: 'st-published' },
+  'Menunggu ACC Ketua':   { stage: 'ide',       statusClass: 'st-pending' },
+  'Ide':                  { stage: 'ide',       statusClass: 'st-idea' },
+  'Perlu Naskah':         { stage: 'naskah',    statusClass: 'st-script' },
+  'Proses Copywriter':    { stage: 'naskah',    statusClass: 'st-script' },
+  'Revisi Naskah':        { stage: 'revisi',    statusClass: 'st-revision' },
+  'Proses Talent':        { stage: 'naskah',    statusClass: 'st-script' },
+  'Siap Edit':            { stage: 'siap-edit', statusClass: 'st-ready-edit' },
+  'Proses Editor':        { stage: 'siap-edit', statusClass: 'st-ready-edit' },
+  'Proses Desain Grafis': { stage: 'siap-edit', statusClass: 'st-ready-edit' },
+  'Menunggu Review':      { stage: 'review',    statusClass: 'st-wait-review' },
+  'Siap Tayang':          { stage: 'siap',      statusClass: 'st-ready' },
+  'Dipublikasikan':       { stage: 'published', statusClass: 'st-published' },
 };
 
 export const STAGE_TO_STATUS = {
@@ -167,15 +277,23 @@ export const pipelineStages = [
 ];
 
 export function isCopywriterQueueItem(item) {
-  return ['Ide', 'Perlu Naskah', 'Revisi Naskah'].includes(item.status);
+  return ['Ide', 'Perlu Naskah', 'Proses Copywriter', 'Revisi Naskah'].includes(item.status);
+}
+
+export function isTalentQueueItem(item) {
+  return item.status === 'Proses Talent' || Boolean(item.assignedTeam?.talent?.enabled && !item.assignedTeam?.talent?.done && item.status !== 'Menunggu ACC Ketua' && item.status !== 'Dipublikasikan');
 }
 
 export function isEditorQueueItem(item) {
-  return item.status === 'Siap Edit';
+  return ['Siap Edit', 'Proses Editor'].includes(item.status);
+}
+
+export function isDesignQueueItem(item) {
+  return item.status === 'Proses Desain Grafis' || Boolean(item.assignedTeam?.desainGrafis?.enabled && !item.assignedTeam?.desainGrafis?.done && item.status !== 'Menunggu ACC Ketua' && item.status !== 'Dipublikasikan');
 }
 
 export function isKetuaReviewItem(item) {
-  return item.status === 'Menunggu Review';
+  return ['Menunggu Review', 'Menunggu ACC Ketua'].includes(item.status);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -208,6 +326,30 @@ const INITIAL_USERS = [
     isPrimaryDemo: true,
   },
   {
+    id: 'u-06',
+    name: 'Dendi',
+    initials: 'DN',
+    email: 'dendi@ymq.demo',
+    demoPassword: 'demo123',
+    role: ROLES.COPYWRITER,
+    status: 'Aktif',
+    joined: 'Mar 2025',
+    avatarClass: 'av-sage',
+    isPrimaryDemo: false,
+  },
+  {
+    id: 'u-07',
+    name: 'Didin',
+    initials: 'DD',
+    email: 'talent@tim.com',
+    demoPassword: 'talent123',
+    role: ROLES.TALENT,
+    status: 'Aktif',
+    joined: 'Mar 2025',
+    avatarClass: 'av-sand',
+    isPrimaryDemo: true,
+  },
+  {
     id: 'u-03',
     name: 'Raka Pratama',
     initials: 'RP',
@@ -223,13 +365,13 @@ const INITIAL_USERS = [
     id: 'u-04',
     name: 'Dimas Akbar',
     initials: 'DA',
-    email: 'dimas@ymq.demo',
-    demoPassword: 'demo123',
-    role: ROLES.COPYWRITER,
+    email: 'desain@tim.com',
+    demoPassword: 'desain123',
+    role: ROLES.DESAIN_GRAFIS,
     status: 'Aktif',
     joined: 'Apr 2025',
     avatarClass: 'av-taupe',
-    isPrimaryDemo: false,
+    isPrimaryDemo: true,
   },
   {
     id: 'u-05',
@@ -240,7 +382,7 @@ const INITIAL_USERS = [
     role: ROLES.EDITOR,
     status: 'Aktif',
     joined: 'Jun 2025',
-    avatarClass: 'av-sage',
+    avatarClass: 'av-lav',
     isPrimaryDemo: false,
   },
 ];
@@ -252,9 +394,11 @@ export const demoCredentialsGuide = [
 ];
 
 export const rolesMatrix = [
-  { role: ROLES.KETUA_TIM,  dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: true,  tim: true  },
-  { role: ROLES.COPYWRITER, dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: false, tim: false },
-  { role: ROLES.EDITOR,     dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: false, tim: false },
+  { role: ROLES.KETUA_TIM,     dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: true,  tim: true  },
+  { role: ROLES.COPYWRITER,    dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: false, tim: false },
+  { role: ROLES.TALENT,        dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: false, tim: false },
+  { role: ROLES.EDITOR,        dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: false, tim: false },
+  { role: ROLES.DESAIN_GRAFIS, dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: false, tim: false },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -502,6 +646,34 @@ const INITIAL_CONTENT_ITEMS = [
     notes: 'Sudah tayang sesuai jadwal.',
     isOverdue: false,
   },
+  {
+    id: 'cnt-13',
+    title: 'Usulan Reels: 3 Adab Membaca Al-Qur\'an di Kantor',
+    platform: 'Semua Platform',
+    category: 'Edukasi',
+    status: 'Menunggu ACC Ketua',
+    prodDate: '2026-10-18',
+    pubDate: '2026-10-20',
+    deadline: '2026-10-20',
+    priority: 'Normal',
+    owner: 'Nadia Putri',
+    proposedBy: 'Nadia Putri (Copywriter)',
+    assigneeCopywriter: 'Nadia Putri',
+    assigneeEditor: 'Raka Pratama',
+    script: '',
+    caption: '',
+    inspirationUrl: 'https://www.instagram.com/reel/demo-ref-adab-quran',
+    rawFootageUrl: '',
+    outputUrl: '',
+    notes: 'Usulan konten ringan durasi 45 detik untuk pekerja kantoran, melibatkan Talent Didin dan Editor Raka.',
+    isOverdue: false,
+    assignedTeam: {
+      copywriter:   { enabled: true,  assignee: 'Nadia Putri',  done: false, deliverable: '' },
+      talent:       { enabled: true,  assignee: 'Didin',        done: false, deliverable: '' },
+      editor:       { enabled: true,  assignee: 'Raka Pratama', done: false, deliverable: '' },
+      desainGrafis: { enabled: false, assignee: '',             done: false, deliverable: '' },
+    },
+  },
 ];
 
 const INITIAL_ACTIVITIES = [
@@ -533,13 +705,261 @@ function initialsFromName(name) {
 }
 
 function getStageAssignee(item) {
-  if (['Ide', 'Perlu Naskah', 'Revisi Naskah'].includes(item.status)) {
-    return item.assigneeCopywriter || 'Nadia Putri';
+  if (['Ide', 'Perlu Naskah', 'Proses Copywriter', 'Revisi Naskah'].includes(item.status)) {
+    return item.assignedTeam?.copywriter?.assignee || item.assigneeCopywriter || 'Nadia Putri';
   }
-  if (item.status === 'Siap Edit') {
-    return item.assigneeEditor || 'Raka Pratama';
+  if (item.status === 'Proses Talent') {
+    return item.assignedTeam?.talent?.assignee || 'Didin';
+  }
+  if (['Siap Edit', 'Proses Editor'].includes(item.status)) {
+    return item.assignedTeam?.editor?.assignee || item.assigneeEditor || 'Raka Pratama';
+  }
+  if (item.status === 'Proses Desain Grafis') {
+    return item.assignedTeam?.desainGrafis?.assignee || 'Dimas Akbar';
   }
   return item.owner || 'Helza';
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Opsi Dinamis Platform, Kategori & Daftar Personel per Peran (localStorage)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const STORAGE_OPTIONS_KEY = 'ymq_dynamic_options_v1';
+
+const DEFAULT_PLATFORMS = ['Semua Platform', 'Instagram', 'TikTok', 'YouTube'];
+const DEFAULT_CATEGORIES = ['Edukasi', 'Promosi', 'Informasi', 'Hiburan'];
+const DEFAULT_ROLE_ROSTER = {
+  copywriter: ['Nadia Putri', 'Dendi'],
+  talent: ['Didin', 'Helza'],
+  editor: ['Raka Pratama', 'Siti Rahayu'],
+  desainGrafis: ['Dimas Akbar'],
+};
+
+let customPlatforms = [];
+let customCategories = [];
+let rolePeopleRoster = deepClone(DEFAULT_ROLE_ROSTER);
+
+function saveDynamicOptions() {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(STORAGE_OPTIONS_KEY, JSON.stringify({
+      v: 1,
+      customPlatforms,
+      customCategories,
+      rolePeopleRoster,
+    }));
+  } catch {
+    // Abaikan error penyimpanan
+  }
+}
+
+function hydrateDynamicOptions() {
+  const storage = getSafeStorage();
+  if (!storage) return;
+  try {
+    const raw = storage.getItem(STORAGE_OPTIONS_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.v === 1) {
+      if (Array.isArray(parsed.customPlatforms)) customPlatforms = parsed.customPlatforms;
+      if (Array.isArray(parsed.customCategories)) customCategories = parsed.customCategories;
+      if (parsed.rolePeopleRoster && typeof parsed.rolePeopleRoster === 'object') {
+        rolePeopleRoster = {
+          copywriter: Array.isArray(parsed.rolePeopleRoster.copywriter) ? parsed.rolePeopleRoster.copywriter : [...DEFAULT_ROLE_ROSTER.copywriter],
+          talent: Array.isArray(parsed.rolePeopleRoster.talent) ? parsed.rolePeopleRoster.talent : [...DEFAULT_ROLE_ROSTER.talent],
+          editor: Array.isArray(parsed.rolePeopleRoster.editor) ? parsed.rolePeopleRoster.editor : [...DEFAULT_ROLE_ROSTER.editor],
+          desainGrafis: Array.isArray(parsed.rolePeopleRoster.desainGrafis) ? parsed.rolePeopleRoster.desainGrafis : [...DEFAULT_ROLE_ROSTER.desainGrafis],
+        };
+      }
+    }
+  } catch {
+    // Abaikan error parse
+  }
+}
+
+export function getAllPlatforms() {
+  const seen = new Set(DEFAULT_PLATFORMS.map(p => p.toLowerCase()));
+  const extra = customPlatforms.filter(p => {
+    const k = String(p || '').trim().toLowerCase();
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return [...DEFAULT_PLATFORMS, ...extra];
+}
+
+export function addCustomPlatform(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return null;
+  const existing = getAllPlatforms().find(p => p.toLowerCase() === clean.toLowerCase());
+  if (existing) return existing;
+  customPlatforms.push(clean);
+  saveDynamicOptions();
+  return clean;
+}
+
+export function getAllCategories() {
+  const seen = new Set(DEFAULT_CATEGORIES.map(c => c.toLowerCase()));
+  const extra = customCategories.filter(c => {
+    const k = String(c || '').trim().toLowerCase();
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return [...DEFAULT_CATEGORIES, ...extra];
+}
+
+export function addCustomCategory(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return null;
+  const existing = getAllCategories().find(c => c.toLowerCase() === clean.toLowerCase());
+  if (existing) return existing;
+  customCategories.push(clean);
+  saveDynamicOptions();
+  return clean;
+}
+
+export function getPeopleForRoleKey(roleKey) {
+  const def = TEAM_ROLE_DEFS.find(d => d.key === roleKey);
+  const base = Array.isArray(rolePeopleRoster[roleKey]) ? [...rolePeopleRoster[roleKey]] : [];
+  const fromUsers = def
+    ? usersData.filter(u => u.status === MEMBER_STATUSES.ACTIVE && u.role === def.role).map(u => u.name)
+    : [];
+  const merged = [];
+  const seen = new Set();
+  [...base, ...fromUsers].forEach(n => {
+    const clean = String(n || '').trim();
+    if (!clean || seen.has(clean.toLowerCase())) return;
+    seen.add(clean.toLowerCase());
+    merged.push(clean);
+  });
+  return merged;
+}
+
+export function addPersonToRole(roleKey, personName) {
+  const clean = String(personName || '').trim();
+  if (!clean || !rolePeopleRoster[roleKey]) return null;
+  const existing = getPeopleForRoleKey(roleKey).find(p => p.toLowerCase() === clean.toLowerCase());
+  if (existing) return existing;
+  rolePeopleRoster[roleKey].push(clean);
+  saveDynamicOptions();
+  return clean;
+}
+
+export function computeAutoInitialStatus(assignedTeam, asProposal = false) {
+  if (asProposal) return 'Menunggu ACC Ketua';
+  if (!assignedTeam || typeof assignedTeam !== 'object') return 'Proses Copywriter';
+  for (const def of TEAM_ROLE_DEFS) {
+    if (assignedTeam[def.key]?.enabled) {
+      return def.statusLabel;
+    }
+  }
+  return 'Proses Copywriter';
+}
+
+export function getDisplayWorkflowStage(item) {
+  if (!item) return 'Proses Copywriter';
+  const st = item.status;
+  if (st === 'Menunggu ACC Ketua') return 'Menunggu ACC Ketua';
+  if (st === 'Siap Tayang') return 'Siap Tayang';
+  if (st === 'Dipublikasikan') return 'Dipublikasikan';
+  if (st === 'Menunggu Review') return 'Menunggu Review Ketua';
+  if (['Proses Copywriter', 'Proses Talent', 'Proses Editor', 'Proses Desain Grafis'].includes(st)) {
+    return st;
+  }
+  if (['Ide', 'Perlu Naskah', 'Revisi Naskah'].includes(st)) return 'Proses Copywriter';
+  if (st === 'Siap Edit') {
+    const team = item.assignedTeam;
+    if (team?.desainGrafis?.enabled && !team?.editor?.enabled) return 'Proses Desain Grafis';
+    return 'Proses Editor';
+  }
+  return st;
+}
+
+function buildDefaultAssignedTeam(item) {
+  const isFeedCarousel =
+    item.id === 'cnt-02' ||
+    item.id === 'cnt-04' ||
+    item.id === 'cnt-10';
+  const cwDone = Boolean((item.script && item.script.trim()) && (item.caption && item.caption.trim())) ||
+    ['Siap Edit', 'Proses Editor', 'Proses Desain Grafis', 'Menunggu Review', 'Siap Tayang', 'Dipublikasikan'].includes(item.status);
+  const rawDone = Boolean(item.rawFootageUrl && item.rawFootageUrl.trim()) &&
+    ['Siap Edit', 'Proses Editor', 'Menunggu Review', 'Siap Tayang', 'Dipublikasikan'].includes(item.status);
+  const outDone = Boolean(item.outputUrl && item.outputUrl.trim()) ||
+    ['Menunggu Review', 'Siap Tayang', 'Dipublikasikan'].includes(item.status);
+
+  const cwDeliverable = (item.script || item.caption)
+    ? `${item.script ? `Script: ${item.script}` : ''}${item.script && item.caption ? '\n' : ''}${item.caption ? `Caption: ${item.caption}` : ''}`
+    : '';
+
+  if (isFeedCarousel) {
+    return {
+      copywriter: {
+        enabled: true,
+        assignee: item.assigneeCopywriter || 'Nadia Putri',
+        done: cwDone,
+        deliverable: cwDeliverable,
+      },
+      talent: {
+        enabled: false,
+        assignee: '',
+        done: false,
+        deliverable: '',
+      },
+      editor: {
+        enabled: false,
+        assignee: '',
+        done: false,
+        deliverable: '',
+      },
+      desainGrafis: {
+        enabled: true,
+        assignee: 'Dimas Akbar',
+        done: outDone,
+        deliverable: outDone ? (item.outputUrl || 'https://drive.google.com/file/d/demo-ymq-feed-design/view') : '',
+      },
+    };
+  }
+
+  return {
+    copywriter: {
+      enabled: true,
+      assignee: item.assigneeCopywriter || 'Nadia Putri',
+      done: cwDone,
+      deliverable: cwDeliverable,
+    },
+    talent: {
+      enabled: true,
+      assignee: item.id === 'cnt-05' || item.id === 'cnt-08' ? 'Helza' : 'Didin',
+      done: rawDone,
+      deliverable: rawDone ? (item.rawFootageUrl || '') : '',
+    },
+    editor: {
+      enabled: true,
+      assignee: item.assigneeEditor || 'Raka Pratama',
+      done: outDone,
+      deliverable: outDone ? (item.outputUrl || '') : '',
+    },
+    desainGrafis: {
+      enabled: false,
+      assignee: '',
+      done: false,
+      deliverable: '',
+    },
+  };
+}
+
+function normalizeContentItem(item) {
+  if (!item.assignedTeam || typeof item.assignedTeam !== 'object') {
+    item.assignedTeam = buildDefaultAssignedTeam(item);
+  }
+  if (item.inspirationUrl === undefined) {
+    item.inspirationUrl = item.rawFootageUrl
+      ? item.rawFootageUrl.replace('drive.google.com/drive/folders/', 'www.instagram.com/reel/')
+      : '';
+  }
+  return item;
 }
 
 export let usersData = deepClone(INITIAL_USERS);
@@ -568,6 +988,8 @@ function replaceArrayInPlace(target, nextItems) {
 }
 
 export function syncDerivedArrays() {
+  contentItems.forEach(normalizeContentItem);
+
   const mappedTeam = usersData
     .filter(u => u.status === 'Aktif')
     .map(u => ({ name: u.name, initials: u.initials, role: u.role, email: u.email }));
@@ -581,6 +1003,7 @@ export function syncDerivedArrays() {
       platform: item.platform,
       category: item.category,
       status: item.status,
+      displayStage: getDisplayWorkflowStage(item),
       statusClass: item.isOverdue ? 'st-late' : meta.statusClass,
       stage: meta.stage,
       prodDate: item.prodDate,
@@ -588,11 +1011,14 @@ export function syncDerivedArrays() {
       deadline: item.deadline,
       priority: item.priority,
       owner: item.owner,
+      proposedBy: item.proposedBy || '',
       initials: initialsFromName(item.owner),
       assigneeCopywriter: item.assigneeCopywriter,
       assigneeEditor: item.assigneeEditor,
+      assignedTeam: item.assignedTeam,
       script: item.script || '',
       caption: item.caption || '',
+      inspirationUrl: item.inspirationUrl || '',
       rawFootageUrl: item.rawFootageUrl || '',
       outputUrl: item.outputUrl || '',
       notes: item.notes || '',
@@ -610,17 +1036,20 @@ export function syncDerivedArrays() {
       platform: item.platform,
       category: item.category,
       status: item.status,
+      displayStage: getDisplayWorkflowStage(item),
       statusClass: item.isOverdue ? 'st-late' : meta.statusClass,
       stage: meta.stage,
       owner: stageAssignee,
       initials: initialsFromName(stageAssignee),
       assigneeCopywriter: item.assigneeCopywriter,
       assigneeEditor: item.assigneeEditor,
+      assignedTeam: item.assignedTeam,
       pubDate: formatShortDateId(item.pubDate),
       rawPubDate: item.pubDate,
       prodDate: item.prodDate,
       script: item.script || '',
       caption: item.caption || '',
+      inspirationUrl: item.inspirationUrl || '',
       rawFootageUrl: item.rawFootageUrl || '',
       outputUrl: item.outputUrl || '',
       notes: item.notes || '',
@@ -644,15 +1073,18 @@ export function syncDerivedArrays() {
       owner: item.owner,
       assigneeCopywriter: item.assigneeCopywriter,
       assigneeEditor: item.assigneeEditor,
+      assignedTeam: item.assignedTeam,
       deadline: item.deadline || item.pubDate,
       prodDate: item.prodDate,
       pubDate: item.pubDate,
       priority: item.priority || 'Normal',
       status: item.status,
+      displayStage: getDisplayWorkflowStage(item),
       statusClass: item.isOverdue ? 'st-late' : meta.statusClass,
       stage: meta.stage,
       script: item.script || '',
       caption: item.caption || '',
+      inspirationUrl: item.inspirationUrl || '',
       rawFootageUrl: item.rawFootageUrl || '',
       outputUrl: item.outputUrl || '',
       notes: item.notes || '',
@@ -991,6 +1423,7 @@ function buildSessionUser(userRecord) {
 }
 
 export function hydrateFromStorage() {
+  hydrateDynamicOptions();
   const storage = getSafeStorage();
   if (storage) {
     try {
@@ -1112,9 +1545,13 @@ export function resetDemoWorkspace(keepSession = true) {
   replaceArrayInPlace(recentActivities, deepClone(INITIAL_ACTIVITIES));
   replaceArrayInPlace(notificationsData, deepClone(INITIAL_NOTIFICATIONS));
   replaceArrayInPlace(chatMessages, deepClone(INITIAL_CHAT_MESSAGES));
+  customPlatforms = [];
+  customCategories = [];
+  rolePeopleRoster = deepClone(DEFAULT_ROLE_ROSTER);
   syncDerivedArrays();
   saveWorkspaceState();
   saveChatState();
+  saveDynamicOptions();
 
   if (activeEmail) {
     const matched = usersData.find(u => u.email.toLowerCase() === activeEmail.toLowerCase());
@@ -1168,13 +1605,30 @@ export function createContentItem({
   priority = 'Normal',
   assigneeCopywriter = 'Nadia Putri',
   assigneeEditor = 'Raka Pratama',
+  assignedTeam = null,
+  inspirationUrl = '',
   rawFootageUrl = '',
   notes = '',
-  stage = 'naskah',
+  stage = null,
+  asProposal = false,
 }) {
-  const status = STAGE_TO_STATUS[stage] || 'Perlu Naskah';
-  const id = `cnt-${Date.now()}`;
   const actor = getCurrentUser();
+  const normalizedTeam = assignedTeam || {
+    copywriter: { enabled: true, assignee: assigneeCopywriter || 'Nadia Putri', done: false, deliverable: '' },
+    talent: { enabled: false, assignee: '', done: false, deliverable: '' },
+    editor: { enabled: true, assignee: assigneeEditor || 'Raka Pratama', done: false, deliverable: '' },
+    desainGrafis: { enabled: false, assignee: '', done: false, deliverable: '' },
+  };
+
+  const status = asProposal
+    ? 'Menunggu ACC Ketua'
+    : (stage && STAGE_TO_STATUS[stage] ? STAGE_TO_STATUS[stage] : computeAutoInitialStatus(normalizedTeam, false));
+
+  const id = `cnt-${Date.now()}`;
+  const activeAssignees = TEAM_ROLE_DEFS
+    .filter(d => normalizedTeam[d.key]?.enabled && normalizedTeam[d.key]?.assignee)
+    .map(d => `${d.label}: ${normalizedTeam[d.key].assignee}`);
+
   const item = {
     id,
     title,
@@ -1186,10 +1640,13 @@ export function createContentItem({
     deadline: deadline || pubDate,
     priority,
     owner: actor?.name || 'Helza',
-    assigneeCopywriter,
-    assigneeEditor,
+    proposedBy: asProposal ? `${actor?.name || 'Anggota'} (${actor?.role || 'Tim'})` : '',
+    assigneeCopywriter: normalizedTeam.copywriter?.assignee || assigneeCopywriter || 'Nadia Putri',
+    assigneeEditor: normalizedTeam.editor?.assignee || assigneeEditor || 'Raka Pratama',
+    assignedTeam: normalizedTeam,
     script: '',
     caption: '',
+    inspirationUrl: String(inspirationUrl || '').trim(),
     rawFootageUrl: String(rawFootageUrl || '').trim(),
     outputUrl: '',
     notes: String(notes || '').trim(),
@@ -1199,13 +1656,61 @@ export function createContentItem({
   contentItems.unshift(item);
   pushActivityAndNotification({
     actor,
-    action: `membuat kartu konten baru (${status})`,
+    action: asProposal ? 'mengajukan jadwal konten (Menunggu ACC Ketua)' : `membuat & menjadwalkan konten (${status})`,
     target: title,
-    notifType: 'task',
-    notifIcon: '📋',
-    notifTitle: 'Tugas konten baru dibuat',
-    notifBody: `${actor?.name || 'Ketua Tim'} menugaskan "${title}" (${status}) kepada ${assigneeCopywriter} & ${assigneeEditor}.`,
-    notifRoute: 'Manajemen tugas',
+    notifType: asProposal ? 'approval' : 'task',
+    notifIcon: asProposal ? '📝' : '📋',
+    notifTitle: asProposal ? 'Usulan jadwal baru menunggu ACC Ketua' : 'Tugas konten baru dijadwalkan',
+    notifBody: asProposal
+      ? `${actor?.name || 'Anggota Tim'} mengajukan "${title}" (${platform}) untuk ACC Ketua Tim.`
+      : `${actor?.name || 'Ketua Tim'} menjadwalkan "${title}" (${status}) · ${activeAssignees.join(', ') || 'Tim Kreatif'}.`,
+    notifRoute: 'Kalender konten',
+  });
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return item;
+}
+
+export function approveScheduleProposal(id) {
+  const item = contentItems.find(c => c.id === id);
+  if (!item) return null;
+  const actor = getCurrentUser();
+  const nextStatus = computeAutoInitialStatus(item.assignedTeam, false);
+  item.status = nextStatus;
+  item.isOverdue = false;
+  pushActivityAndNotification({
+    actor,
+    action: `menyetujui jadwal pengajuan → ${nextStatus}`,
+    target: item.title,
+    notifType: 'approval',
+    notifIcon: '✅',
+    notifTitle: 'Pengajuan jadwal di-ACC Ketua Tim',
+    notifBody: `${actor?.name || 'Ketua Tim'} menyetujui "${item.title}". Sekarang aktif di tahap ${nextStatus}.`,
+    notifRoute: 'Kalender konten',
+  });
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return item;
+}
+
+export function rejectScheduleProposal(id, note = '') {
+  const item = contentItems.find(c => c.id === id);
+  if (!item) return null;
+  const actor = getCurrentUser();
+  const cleanNote = String(note || '').trim();
+  item.status = 'Revisi Naskah';
+  if (cleanNote) {
+    item.notes = `Revisi Ide (Ketua Tim): ${cleanNote}`;
+  }
+  pushActivityAndNotification({
+    actor,
+    action: 'meminta revisi ide pengajuan jadwal',
+    target: item.title,
+    notifType: 'revision',
+    notifIcon: '🔄',
+    notifTitle: 'Revisi ide jadwal diminta Ketua Tim',
+    notifBody: cleanNote || `${actor?.name || 'Ketua Tim'} meminta revisi ide untuk "${item.title}".`,
+    notifRoute: 'Kalender konten',
   });
   syncDerivedArrays();
   saveWorkspaceState();
@@ -1216,11 +1721,19 @@ export function updateCopywriterWork({ id, script, caption, markReadyEdit = fals
   const item = contentItems.find(c => c.id === id);
   if (!item) return null;
   const actor = getCurrentUser();
+  normalizeContentItem(item);
 
   item.script = String(script || '').trim();
   item.caption = String(caption || '').trim();
+  const cwText = `${item.script ? `Script: ${item.script}` : ''}${item.script && item.caption ? '\n' : ''}${item.caption ? `Caption: ${item.caption}` : ''}`;
+  if (item.assignedTeam?.copywriter) {
+    item.assignedTeam.copywriter.deliverable = cwText;
+  }
 
   if (markReadyEdit) {
+    if (item.assignedTeam?.copywriter) {
+      item.assignedTeam.copywriter.done = true;
+    }
     item.status = 'Siap Edit';
     item.isOverdue = false;
     pushActivityAndNotification({
@@ -1253,8 +1766,17 @@ export function submitEditorWork({ id, outputUrl }) {
   const item = contentItems.find(c => c.id === id);
   if (!item) return null;
   const actor = getCurrentUser();
+  normalizeContentItem(item);
 
   item.outputUrl = String(outputUrl || '').trim();
+  if (item.assignedTeam?.editor?.enabled) {
+    item.assignedTeam.editor.done = true;
+    item.assignedTeam.editor.deliverable = item.outputUrl;
+  }
+  if (item.assignedTeam?.desainGrafis?.enabled && actor?.role === ROLES.DESAIN_GRAFIS) {
+    item.assignedTeam.desainGrafis.done = true;
+    item.assignedTeam.desainGrafis.deliverable = item.outputUrl;
+  }
   item.status = 'Menunggu Review';
   item.isOverdue = false;
 
@@ -1267,6 +1789,44 @@ export function submitEditorWork({ id, outputUrl }) {
     notifTitle: 'Menunggu Review Ketua Tim',
     notifBody: `${actor?.name || 'Editor'} mengunggah hasil editan "${item.title}". Siap diperiksa dan disetujui Ketua Tim.`,
     notifRoute: 'Manajemen tugas',
+  });
+
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return item;
+}
+
+export function submitDivisionWork({ id, roleKey, deliverable }) {
+  const item = contentItems.find(c => c.id === id);
+  if (!item) return null;
+  const actor = getCurrentUser();
+  normalizeContentItem(item);
+  const cleanVal = String(deliverable || '').trim();
+  if (!item.assignedTeam?.[roleKey]) return null;
+
+  item.assignedTeam[roleKey].done = Boolean(cleanVal);
+  item.assignedTeam[roleKey].deliverable = cleanVal;
+
+  if (roleKey === 'talent') {
+    item.rawFootageUrl = cleanVal;
+  } else if (roleKey === 'editor' || roleKey === 'desainGrafis') {
+    item.outputUrl = cleanVal;
+  }
+
+  // Tentukan tahap selanjutnya secara otomatis
+  const nextPending = TEAM_ROLE_DEFS.find(d => item.assignedTeam[d.key]?.enabled && !item.assignedTeam[d.key]?.done);
+  item.status = nextPending ? nextPending.statusLabel : 'Menunggu Review';
+  item.isOverdue = false;
+
+  pushActivityAndNotification({
+    actor,
+    action: `mengirim hasil kerja (${roleKey}) → ${item.status}`,
+    target: item.title,
+    notifType: 'task',
+    notifIcon: '✅',
+    notifTitle: `Progres divisi diperbarui: ${item.title}`,
+    notifBody: `${actor?.name || 'Tim'} menyelesaikan tahap dan meneruskan ke ${item.status}.`,
+    notifRoute: 'Kalender konten',
   });
 
   syncDerivedArrays();

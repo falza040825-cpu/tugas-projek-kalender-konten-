@@ -1,20 +1,27 @@
 /**
- * Kalender Konten — Yayasan Motivator Qur'an (RBAC Conditional UI)
- * Tampilan bulanan/mingguan/harian · Filter platform, kategori, status
- * Ketua Tim melihat seluruh jadwal & tombol buat baru; Copywriter & Editor terfilter sesuai peran.
+ * Kalender Konten Dinamis — Yayasan Motivator Qur'an (5 Peran & Detail Berbasis Peran)
+ * - Ketua Tim: Kotak tanggal menampilkan jumlah konten, badge kategori, tema, serta bulatan progres divisi (✓ / ✕).
+ * - Anggota Tim (Copywriter / Talent / Editor / Desain Grafis): Kotak bersih tanpa bulatan progres divisi,
+ *   plus tombol "Ajukan Jadwal / Ide" (status Menunggu ACC Ketua).
+ * - Klik kotak tanggal membuka modal detail berbeda untuk Ketua Tim vs Anggota Tim.
  */
 
 import {
   ROLES,
+  TEAM_ROLE_DEFS,
   WORKFLOW_STATUSES,
   calendarItems,
   getCurrentUser,
-  getRolePermissions,
-  isCopywriterQueueItem,
-  isEditorQueueItem,
+  getAllPlatforms,
+  getAllCategories,
+  getDisplayWorkflowStage,
 } from '../data/mockData.js';
-import { openNewContentModal, openContentWorkflowModal } from './contentModal.js';
-import { escapeHtml } from '../utils/helpers.js';
+import {
+  openNewContentModal,
+  openDateScheduleModal,
+  openContentWorkflowModal,
+} from './contentModal.js';
+import { escapeHtml, normalizePlatformClass } from '../utils/helpers.js';
 
 let calState = {
   view: 'monthly',
@@ -24,20 +31,9 @@ let calState = {
   focusDate: new Date(2026, 9, 16),
 };
 
-const PLATFORMS  = ['Semua', 'Instagram', 'TikTok', 'YouTube'];
-const CATEGORIES = ['Semua', 'Edukasi', 'Promosi', 'Informasi', 'Hiburan'];
-const COPYWRITER_STATUSES = ['Semua', 'Ide', 'Perlu Naskah', 'Revisi Naskah'];
-
-function getRoleCalendarBase(role) {
-  if (role === ROLES.COPYWRITER) return calendarItems.filter(isCopywriterQueueItem);
-  if (role === ROLES.EDITOR) return calendarItems.filter(isEditorQueueItem);
-  return calendarItems;
-}
-
 function getAvailableStatuses(role) {
-  if (role === ROLES.COPYWRITER) return COPYWRITER_STATUSES;
-  if (role === ROLES.EDITOR) return ['Siap Edit'];
-  return ['Semua', ...WORKFLOW_STATUSES];
+  if (role === ROLES.KETUA_TIM) return ['Semua', ...WORKFLOW_STATUSES];
+  return ['Semua', 'Menunggu ACC Ketua', 'Proses Copywriter', 'Proses Talent', 'Siap Edit', 'Proses Desain Grafis', 'Siap Tayang'];
 }
 
 function applyFilters(items, role) {
@@ -45,9 +41,16 @@ function applyFilters(items, role) {
   const activeStatus = validStatuses.includes(calState.filterStatus) ? calState.filterStatus : validStatuses[0];
 
   return items.filter(item => {
-    const okP = calState.filterPlatform === 'Semua' || item.platform === calState.filterPlatform;
+    const okP =
+      calState.filterPlatform === 'Semua' ||
+      item.platform === calState.filterPlatform ||
+      (calState.filterPlatform !== 'Semua Platform' && item.platform === 'Semua Platform');
     const okC = calState.filterCategory === 'Semua' || item.category === calState.filterCategory;
-    const okS = activeStatus === 'Semua' || item.status === activeStatus;
+    const displayStage = getDisplayWorkflowStage(item);
+    const okS =
+      activeStatus === 'Semua' ||
+      item.status === activeStatus ||
+      displayStage === activeStatus;
     return okP && okC && okS;
   });
 }
@@ -77,22 +80,67 @@ function formatWeekLabel(base) {
   return `Pekan ${startPart} – ${endPart}`;
 }
 
-function calCard(item) {
+function catClassOf(category) {
+  const slug = String(category || 'edukasi').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  return `cat-${slug}`;
+}
+
+function renderDivisionDots(item) {
+  const activeDefs = TEAM_ROLE_DEFS.filter(d => item.assignedTeam?.[d.key]?.enabled);
+  if (activeDefs.length === 0) return '';
+
   return `
-    <button
-      type="button"
-      class="cal-event ${item.statusClass}"
-      data-cal-id="${escapeHtml(item.id)}"
-      title="${escapeHtml(item.title)} · ${escapeHtml(item.platform)} · ${escapeHtml(item.status)}"
-      aria-label="${escapeHtml(item.title)}, ${escapeHtml(item.platform)}, status ${escapeHtml(item.status)}"
-    >
-      <span class="cal-event-dot" aria-hidden="true"></span>
-      <span class="cal-event-text">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(item.title)}</span>
-    </button>
+    <div class="cal-team-dots" aria-label="Progres tim bertugas">
+      ${activeDefs.map(def => {
+        const slot = item.assignedTeam[def.key];
+        const isDone = Boolean(slot?.done);
+        const person = slot?.assignee || def.label;
+        const tip = `${def.label} (${person}): ${isDone ? 'Selesai ✓' : 'Belum dikerjakan ✕'}`;
+        return `
+          <span
+            class="cal-team-dot ${isDone ? 'is-done' : 'is-pending'}"
+            style="background:${def.color};"
+            title="${escapeHtml(tip)}"
+            aria-label="${escapeHtml(tip)}"
+          >
+            ${isDone ? '✓' : '✕'}
+          </span>
+        `;
+      }).join('')}
+    </div>
   `;
 }
 
-function renderMonthly(items) {
+function renderCellEventCard(item, isKetua) {
+  const isPendingAcc = item.status === 'Menunggu ACC Ketua';
+
+  if (isKetua) {
+    return `
+      <div class="cal-cell-item is-ketua ${isPendingAcc ? 'is-pending-acc' : ''}">
+        <div class="cal-cell-item-top">
+          <span class="cal-cat-badge ${catClassOf(item.category)}">${escapeHtml(item.category)}</span>
+          ${isPendingAcc ? `<span class="cal-acc-mini-tag" title="Menunggu ACC Ketua">ACC</span>` : ''}
+        </div>
+        <div class="cal-cell-item-title">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(item.title)}</div>
+        ${renderDivisionDots(item)}
+      </div>
+    `;
+  }
+
+  // Tampilan Anggota Tim: Bersih tanpa bulatan progres divisi
+  return `
+    <div class="cal-cell-item is-member ${isPendingAcc ? 'is-pending-acc' : ''}">
+      <div class="cal-cell-item-top">
+        <span class="cal-cat-badge ${catClassOf(item.category)}">${escapeHtml(item.category)}</span>
+        ${isPendingAcc ? `<span class="cal-acc-mini-tag">Menunggu ACC</span>` : ''}
+      </div>
+      <div class="cal-cell-item-title">${escapeHtml(item.title)}</div>
+    </div>
+  `;
+}
+
+function renderMonthly(items, role) {
+  const isKetua = role === ROLES.KETUA_TIM;
   const year  = calState.focusDate.getFullYear();
   const month = calState.focusDate.getMonth();
   const firstDay = new Date(year, month, 1).getDay();
@@ -110,18 +158,24 @@ function renderMonthly(items) {
     const dateStr = `${year}-${String(month + 1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const dayItems = itemsOnDate(items, dateStr);
     const isToday = isTodayStr(dateStr);
-    const isDense = dayItems.length >= 2;
     const hasLate = dayItems.some(i => i.isOverdue);
-    const events = dayItems.slice(0, 2).map(calCard).join('');
-    const more = dayItems.length > 2 ? `<div class="cal-more">+${dayItems.length - 2} lagi</div>` : '';
+    const hasAcc = dayItems.some(i => i.status === 'Menunggu ACC Ketua');
+    const events = dayItems.slice(0, 2).map(it => renderCellEventCard(it, isKetua)).join('');
+    const more = dayItems.length > 2 ? `<div class="cal-more">+${dayItems.length - 2} konten lagi</div>` : '';
 
     cells += `
-      <div class="cal-cell ${isToday ? 'today' : ''} ${hasLate ? 'has-late' : ''}">
+      <div
+        class="cal-cell cal-date-clickable ${isToday ? 'today' : ''} ${hasLate ? 'has-late' : ''} ${hasAcc ? 'has-pending-acc' : ''}"
+        data-cal-date="${dateStr}"
+        role="button"
+        tabindex="0"
+        aria-label="Lihat detail jadwal ${dateStr}${dayItems.length > 0 ? ` (${dayItems.length} konten)` : ' (kosong)'}"
+      >
         <div class="cal-cell-top">
           <span class="cal-date-num ${isToday ? 'today-badge' : ''}">${d}</span>
-          ${isDense ? `<span class="cal-dense-badge" title="Jadwal berdekatan (${dayItems.length} item)">${dayItems.length} jadwal</span>` : ''}
+          ${dayItems.length > 0 ? `<span class="cal-count-pill">${dayItems.length} Konten</span>` : ''}
         </div>
-        ${events}${more}
+        <div class="cal-cell-events">${events}${more}</div>
       </div>
     `;
   }
@@ -131,10 +185,27 @@ function renderMonthly(items) {
       <button type="button" class="cal-nav-btn" id="cal-prev" aria-label="Bulan sebelumnya">←</button>
       <div style="text-align:center;">
         <strong>${monthName}</strong>
-        <div style="font-size:10px;color:var(--color-ink-muted);font-weight:500;">Referensi hari ini (demo): 16 Okt 2026</div>
+        <div style="font-size:10.5px;color:var(--color-ink-muted);font-weight:500;">
+          Klik kotak tanggal untuk membuka detail jadwal · Referensi hari ini: 16 Okt 2026
+        </div>
       </div>
       <button type="button" class="cal-nav-btn" id="cal-next" aria-label="Bulan berikutnya">→</button>
     </div>
+
+    ${isKetua ? `
+      <div class="cal-legend-bar" aria-label="Legenda warna indikator divisi">
+        <span class="cal-legend-label">Indikator Tim:</span>
+        ${TEAM_ROLE_DEFS.map(d => `
+          <span class="cal-legend-chip">
+            <i style="background:${d.color};"></i> ${escapeHtml(d.label)}
+          </span>
+        `).join('')}
+        <span class="cal-legend-sep">·</span>
+        <span class="cal-legend-chip"><strong>✓</strong> Selesai</span>
+        <span class="cal-legend-chip"><strong>✕</strong> Belum</span>
+      </div>
+    ` : ''}
+
     <div class="cal-scroll-wrap">
       <div class="cal-grid-month">
         ${headCells}
@@ -144,7 +215,8 @@ function renderMonthly(items) {
   `;
 }
 
-function renderWeekly(items) {
+function renderWeekly(items, role) {
+  const isKetua = role === ROLES.KETUA_TIM;
   const base = new Date(calState.focusDate);
   const dow = base.getDay() === 0 ? 6 : base.getDay() - 1;
   base.setDate(base.getDate() - dow);
@@ -157,14 +229,20 @@ function renderWeekly(items) {
     const dateStr = formatDateStr(d);
     const dayItems = itemsOnDate(items, dateStr);
     const isToday = isTodayStr(dateStr);
-    const events = dayItems.map(calCard).join('') || `<p class="cal-empty-day">—</p>`;
+    const events = dayItems.map(it => renderCellEventCard(it, isKetua)).join('') || `<p class="cal-empty-day">—</p>`;
 
     cols += `
-      <div class="cal-week-col ${isToday ? 'today' : ''}">
+      <div
+        class="cal-week-col cal-date-clickable ${isToday ? 'today' : ''}"
+        data-cal-date="${dateStr}"
+        role="button"
+        tabindex="0"
+        aria-label="Lihat detail jadwal ${dateStr}"
+      >
         <div class="cal-week-head">
           <span class="cal-day-label">${dayNames[i]}</span>
           <span class="cal-date-num ${isToday ? 'today-badge' : ''}">${d.getDate()}</span>
-          ${dayItems.length >= 2 ? `<span class="cal-dense-badge">${dayItems.length} jadwal</span>` : ''}
+          ${dayItems.length > 0 ? `<span class="cal-count-pill">${dayItems.length} Konten</span>` : ''}
         </div>
         <div class="cal-week-body">${events}</div>
       </div>
@@ -183,7 +261,8 @@ function renderWeekly(items) {
   `;
 }
 
-function renderDaily(items) {
+function renderDaily(items, role) {
+  const isKetua = role === ROLES.KETUA_TIM;
   const dateStr = formatDateStr(calState.focusDate);
   const pubItems  = items.filter(i => i.pubDate === dateStr).map(i => ({ ...i, slotType: 'Publikasi' }));
   const prodItems = items.filter(i => i.prodDate === dateStr && i.pubDate !== dateStr).map(i => ({ ...i, slotType: 'Produksi' }));
@@ -197,12 +276,10 @@ function renderDaily(items) {
           <div class="cal-daily-card">
             <div class="cal-daily-platform">${escapeHtml(item.platform)} · ${escapeHtml(item.category)}</div>
             <strong>${escapeHtml(item.title)}</strong>
+            ${isKetua ? renderDivisionDots(item) : ''}
             <div class="cal-daily-meta">
-              <span class="status-pill ${item.statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(item.status)}</span>
-              <span class="assignee-chip">
-                <span class="mini-avatar">${escapeHtml(item.initials)}</span> ${escapeHtml(item.owner)}
-              </span>
-              <button type="button" class="btn-secondary cal-detail-trigger" data-cal-id="${escapeHtml(item.id)}" style="margin-left:auto;padding:4px 10px;font-size:11px;">Buka</button>
+              <span class="status-pill ${item.statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(getDisplayWorkflowStage(item))}</span>
+              <button type="button" class="btn-secondary cal-detail-trigger" data-cal-date="${escapeHtml(item.pubDate)}" style="margin-left:auto;padding:4px 10px;font-size:11px;">Lihat Detail</button>
             </div>
           </div>
         </div>
@@ -220,8 +297,9 @@ function renderDaily(items) {
 }
 
 function renderContentList(items, role) {
+  const isKetua = role === ROLES.KETUA_TIM;
   if (items.length === 0) {
-    return `<div class="cal-empty-state">Tidak ada konten pada antrean <strong>${escapeHtml(role)}</strong> yang cocok dengan filter aktif.</div>`;
+    return `<div class="cal-empty-state">Tidak ada konten yang cocok dengan filter aktif.</div>`;
   }
   return `
     <div class="table-scroll-wrap">
@@ -237,15 +315,21 @@ function renderContentList(items, role) {
         </div>
         ${items.map(item => `
           <div class="content-list-row">
-            <div class="content-list-title">${escapeHtml(item.title)}</div>
-            <div><span class="platform-chip plat-${item.platform.toLowerCase()}">${escapeHtml(item.platform)}</span></div>
+            <div class="content-list-title">
+              ${escapeHtml(item.title)}
+              ${isKetua ? renderDivisionDots(item) : ''}
+            </div>
+            <div><span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span></div>
             <div class="cl-muted" data-label="Kategori">${escapeHtml(item.category)}</div>
             <div class="cl-muted" data-label="Produksi">${escapeHtml(item.prodDate)}</div>
             <div class="cl-muted ${item.isOverdue ? 'cl-late' : ''}" data-label="Tayang">${escapeHtml(item.pubDate)}</div>
-            <div><span class="status-pill ${item.statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(item.status)}</span></div>
-            <div>
-              <button type="button" class="btn-secondary" data-cal-id="${escapeHtml(item.id)}" style="padding:4px 10px;font-size:11px;">
-                ${role === ROLES.COPYWRITER ? 'Naskah' : role === ROLES.EDITOR ? 'Edit' : 'Detail'}
+            <div><span class="status-pill ${item.statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(getDisplayWorkflowStage(item))}</span></div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn-secondary" data-cal-date="${escapeHtml(item.pubDate)}" style="padding:4px 9px;font-size:11px;">
+                Detail
+              </button>
+              <button type="button" class="btn-secondary" data-cal-id="${escapeHtml(item.id)}" style="padding:4px 9px;font-size:11px;">
+                ${isKetua ? 'Kelola' : 'Kerja'}
               </button>
             </div>
           </div>
@@ -273,28 +357,33 @@ function filterBtn(id, values, active, label) {
 export function renderCalendar() {
   const user = getCurrentUser();
   const role = user?.role || ROLES.COPYWRITER;
-  const perms = getRolePermissions(role);
-  const roleItems = getRoleCalendarBase(role);
-  const filtered = applyFilters(roleItems, role);
+  const isKetua = role === ROLES.KETUA_TIM;
+  const dynamicPlatforms = ['Semua', ...getAllPlatforms()];
+  const dynamicCategories = ['Semua', ...getAllCategories()];
   const availableStatuses = getAvailableStatuses(role);
   const activeStatus = availableStatuses.includes(calState.filterStatus) ? calState.filterStatus : availableStatuses[0];
 
+  if (!dynamicPlatforms.includes(calState.filterPlatform)) calState.filterPlatform = 'Semua';
+  if (!dynamicCategories.includes(calState.filterCategory)) calState.filterCategory = 'Semua';
+
+  const filtered = applyFilters(calendarItems, role);
+
   let viewContent = '';
-  if (calState.view === 'monthly') viewContent = renderMonthly(filtered);
-  else if (calState.view === 'weekly') viewContent = renderWeekly(filtered);
-  else viewContent = renderDaily(filtered);
+  if (calState.view === 'monthly') viewContent = renderMonthly(filtered, role);
+  else if (calState.view === 'weekly') viewContent = renderWeekly(filtered, role);
+  else viewContent = renderDaily(filtered, role);
 
   const activeFiltersCount = [
     calState.filterPlatform !== 'Semua',
     calState.filterCategory !== 'Semua',
-    role !== ROLES.EDITOR && activeStatus !== 'Semua',
+    activeStatus !== 'Semua',
   ].filter(Boolean).length;
 
-  const scopeDesc = role === ROLES.COPYWRITER
-    ? `Antrean jadwal naskah Copywriter · ${filtered.length} dari ${roleItems.length} item`
-    : role === ROLES.EDITOR
-      ? `Jadwal khusus item "Siap Edit" Editor · ${filtered.length} dari ${roleItems.length} item`
-      : `Seluruh jadwal produksi & publikasi tim · ${filtered.length} dari ${roleItems.length} item`;
+  const pendingAccCount = calendarItems.filter(i => i.status === 'Menunggu ACC Ketua').length;
+
+  const scopeDesc = isKetua
+    ? `Kendali penuh jadwal, progres 4 divisi (✓/✕), dan ACC usulan tim · ${filtered.length} dari ${calendarItems.length} konten${pendingAccCount > 0 ? ` · ${pendingAccCount} menunggu ACC` : ''}`
+    : `Jadwal kolaborasi tim (${role}) · Klik kotak tanggal untuk detail brief & inspirasi, atau ajukan usulan jadwal ke Ketua Tim.`;
 
   return `
     <div class="page-heading">
@@ -305,10 +394,10 @@ export function renderCalendar() {
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
         ${activeFiltersCount > 0 ? `<button type="button" class="btn-secondary" id="cal-clear-filters">Hapus filter (${activeFiltersCount})</button>` : ''}
-        ${perms.canCreateContent ? `
-          <button type="button" class="btn-primary" id="btn-cal-new"><span>＋</span> Konten Baru</button>
+        ${isKetua ? `
+          <button type="button" class="btn-primary" id="btn-cal-new"><span>＋</span> Buat Konten / Tugas Baru</button>
         ` : `
-          <span class="filter-summary-chip">Tampilan Peran: ${escapeHtml(role)}</span>
+          <button type="button" class="btn-primary" id="btn-cal-propose"><span>＋</span> Ajukan Jadwal / Ide</button>
         `}
       </div>
     </div>
@@ -320,17 +409,17 @@ export function renderCalendar() {
         <button type="button" class="view-toggle-btn ${calState.view === 'weekly'  ? 'active' : ''}" id="cal-view-weekly"  data-cal-view="weekly">Mingguan</button>
         <button type="button" class="view-toggle-btn ${calState.view === 'daily'   ? 'active' : ''}" id="cal-view-daily"   data-cal-view="daily">Harian</button>
       </div>
-      <span class="filter-summary-chip" style="${activeFiltersCount === 0 ? 'opacity:0.75' : ''}">
-        ${activeFiltersCount > 0 ? `${activeFiltersCount} filter aktif` : (role === ROLES.KETUA_TIM ? 'Tampil semua status' : `Fokus: ${role}`)}
+      <span class="filter-summary-chip" style="${activeFiltersCount === 0 ? 'opacity:0.85' : ''}">
+        ${activeFiltersCount > 0 ? `${activeFiltersCount} filter aktif` : (isKetua ? 'Mode Pengawasan Ketua Tim' : `Mode Anggota: ${role}`)}
       </span>
     </div>
 
-    <!-- Filter Row -->
+    <!-- Filter Row (Dynamic Platforms & Categories from localStorage) -->
     <div class="panel" style="margin-bottom:20px; padding: 16px 20px;">
       <div class="filter-row">
-        ${filterBtn('cal-filter-platform', PLATFORMS,  calState.filterPlatform, 'Platform')}
-        ${filterBtn('cal-filter-category', CATEGORIES, calState.filterCategory, 'Kategori')}
-        ${role !== ROLES.EDITOR ? filterBtn('cal-filter-status', availableStatuses, activeStatus, 'Status') : ''}
+        ${filterBtn('cal-filter-platform', dynamicPlatforms,  calState.filterPlatform, 'Platform')}
+        ${filterBtn('cal-filter-category', dynamicCategories, calState.filterCategory, 'Kategori')}
+        ${filterBtn('cal-filter-status',   availableStatuses, activeStatus,            'Status')}
       </div>
     </div>
 
@@ -345,8 +434,8 @@ export function renderCalendar() {
     <div class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2>Daftar Konten (${escapeHtml(role)})</h2>
-          <p>Klik tombol aksi pada item untuk membuka ruang kerja sesuai peran aktif</p>
+          <h2>Daftar Konten Terjadwal (${escapeHtml(role)})</h2>
+          <p>Klik <strong>Detail</strong> untuk melihat tabel progres tanggal terkait, atau <strong>${isKetua ? 'Kelola' : 'Kerja'}</strong> untuk ruang kerja konten.</p>
         </div>
         <span class="demo-badge">${filtered.length} ITEM</span>
       </div>
@@ -356,8 +445,8 @@ export function renderCalendar() {
     <div class="demo-banner">
       <span class="demo-banner-icon">✳</span>
       <div class="demo-banner-content">
-        <strong>Kalender Konten RBAC — Simulasi Lokal</strong>
-        <p>Pembuatan kartu ide konten baru dikhususkan bagi Ketua Tim. Copywriter dan Editor melihat item relevan sesuai alur tugas masing-masing.</p>
+        <strong>Kalender Konten Dinamis & 5 Peran — Simulasi Lokal</strong>
+        <p>Platform baru, kategori baru, daftar orang per peran, pengajuan ACC, serta progres divisi tersimpan di <code>localStorage</code> browser.</p>
       </div>
       <span class="demo-badge">SIMULASI</span>
     </div>
@@ -408,13 +497,40 @@ export function attachCalendarEvents(renderApp, showToast) {
     renderApp();
   });
 
+  // Klik kotak tanggal -> buka modal detail tanggal berbasis peran
+  document.querySelectorAll('[data-cal-date]').forEach(el => {
+    const openDetail = () => {
+      const dateStr = el.dataset.calDate;
+      if (dateStr) {
+        openDateScheduleModal(dateStr, renderApp, showToast);
+      }
+    };
+    el.addEventListener('click', (e) => {
+      // Jangan bentrok jika mengklik tombol anak data-cal-id
+      if (e.target instanceof HTMLElement && e.target.closest('[data-cal-id]')) return;
+      openDetail();
+    });
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openDetail();
+      }
+    });
+  });
+
+  // Klik tombol Kelola / Kerja pada daftar konten
   document.querySelectorAll('[data-cal-id]').forEach(el => {
-    el.addEventListener('click', () => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
       openContentWorkflowModal(el.dataset.calId, renderApp, showToast);
     });
   });
 
   document.querySelector('#btn-cal-new')?.addEventListener('click', () => {
+    openNewContentModal(renderApp, showToast, formatDateStr(calState.focusDate));
+  });
+
+  document.querySelector('#btn-cal-propose')?.addEventListener('click', () => {
     openNewContentModal(renderApp, showToast, formatDateStr(calState.focusDate));
   });
 }

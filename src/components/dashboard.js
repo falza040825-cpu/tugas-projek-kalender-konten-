@@ -6,7 +6,9 @@ import {
   getCurrentUser,
   ROLES,
   isCopywriterQueueItem,
+  isTalentQueueItem,
   isEditorQueueItem,
+  isDesignQueueItem,
   isKetuaReviewItem,
   resetDemoWorkspace,
 } from '../data/mockData.js';
@@ -25,9 +27,45 @@ function getTodayLabel() {
 
 function getRoleDashboardConfig(role) {
   const cwQueue = taskItems.filter(isCopywriterQueueItem);
+  const tlQueue = taskItems.filter(isTalentQueueItem);
   const edQueue = taskItems.filter(isEditorQueueItem);
+  const dgQueue = taskItems.filter(isDesignQueueItem);
   const ketuaReview = taskItems.filter(isKetuaReviewItem);
   const readyOrDone = taskItems.filter(t => ['Siap Tayang', 'Dipublikasikan'].includes(t.status));
+
+  if (role === ROLES.TALENT) {
+    return {
+      subtitle: 'Fokus produksi video mentah (shooting/VO) sesuai naskah Copywriter — kirim tautan raw footage ke antrean Editor.',
+      ctaHtml: `<button type="button" class="v7-cta-primary" data-route="Kalender konten">🎥 Lihat Jadwal Shooting (${tlQueue.length})</button>`,
+      cards: [
+        { label: 'Antrean Shooting Talent', value: tlQueue.length, icon: '🎥', note: 'Perlu ambil video mentah', tone: 'amber' },
+        { label: 'Antrean Naskah', value: cwQueue.length, icon: '✍️', note: 'Sedang disiapkan Copywriter', tone: 'amber' },
+        { label: 'Lanjut ke Editor', value: edQueue.length, icon: '🎬', note: 'Video mentah sudah masuk', tone: 'emerald' },
+        { label: 'Siap / Tayang', value: readyOrDone.length, icon: '✓', note: 'Konten selesai diproduksi', tone: 'emerald' },
+      ],
+      attentionTitle: 'Jadwal Rekaman Talent',
+      attentionSub: 'Konten video yang melibatkan Talent sesuai penugasan kalender',
+      attentionRows: tlQueue.slice(0, 4),
+      rowActionLabel: 'Kirim Raw',
+    };
+  }
+
+  if (role === ROLES.DESAIN_GRAFIS) {
+    return {
+      subtitle: 'Fokus produksi visual feed, carousel & thumbnail — cek brief dan teks Copywriter lalu kirim tautan desain final.',
+      ctaHtml: `<button type="button" class="v7-cta-primary" data-route="Kalender konten">🎨 Lihat Antrean Desain (${dgQueue.length})</button>`,
+      cards: [
+        { label: 'Antrean Desain Grafis', value: dgQueue.length, icon: '🎨', note: 'Carousel & visual feed', tone: 'amber' },
+        { label: 'Menunggu Naskah', value: cwQueue.length, icon: '✍️', note: 'Draft teks sedang disusun', tone: 'amber' },
+        { label: 'Menunggu Review', value: ketuaReview.length, icon: '👁', note: 'Sedang diperiksa Ketua Tim', tone: 'emerald' },
+        { label: 'Siap / Tayang', value: readyOrDone.length, icon: '✓', note: 'Desain lolos kurasi', tone: 'emerald' },
+      ],
+      attentionTitle: 'Antrean Desain Grafis',
+      attentionSub: 'Konten feed & visual yang membutuhkan hasil desain',
+      attentionRows: dgQueue.slice(0, 4),
+      rowActionLabel: 'Desain',
+    };
+  }
 
   if (role === ROLES.COPYWRITER) {
     return {

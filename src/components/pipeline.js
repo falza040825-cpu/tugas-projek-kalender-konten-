@@ -7,6 +7,7 @@ import {
   ROLES,
   pipelineStages,
   pipelineItems,
+  getAllPlatforms,
   getCurrentUser,
   getRolePermissions,
   movePipelineStageByRole,
@@ -18,7 +19,6 @@ let pipelineState = {
   filterPlatform: 'Semua',
 };
 
-const PLATFORMS = ['Semua', 'Instagram', 'TikTok', 'YouTube'];
 const STAGE_IDS = pipelineStages.map(s => s.id);
 
 function getVisibleStagesForRole(role) {
@@ -47,7 +47,10 @@ function nextStage(stageId) {
 
 function applyPlatformFilter(items) {
   if (pipelineState.filterPlatform === 'Semua') return items;
-  return items.filter(i => i.platform === pipelineState.filterPlatform);
+  return items.filter(i =>
+    i.platform === pipelineState.filterPlatform ||
+    (pipelineState.filterPlatform !== 'Semua Platform' && i.platform === 'Semua Platform')
+  );
 }
 
 function renderPipelineCard(item, role) {
@@ -187,9 +190,9 @@ export function renderPipeline() {
         <div class="filter-group">
           <span class="filter-label">Filter Platform</span>
           <div class="filter-pills">
-            ${PLATFORMS.map(p => `
-              <button type="button" class="filter-pill ${p === pipelineState.filterPlatform ? 'active' : ''}" data-pip-platform="${p}">
-                ${p}
+            ${['Semua', ...getAllPlatforms()].map(p => `
+              <button type="button" class="filter-pill ${p === pipelineState.filterPlatform ? 'active' : ''}" data-pip-platform="${escapeHtml(p)}">
+                ${escapeHtml(p)}
               </button>
             `).join('')}
           </div>

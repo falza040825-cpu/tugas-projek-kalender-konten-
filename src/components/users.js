@@ -33,7 +33,9 @@ const AREA_LABELS = {
 const ROLE_COLORS = {
   [ROLES.KETUA_TIM]: 'role-admin',
   [ROLES.COPYWRITER]: 'role-creative',
+  [ROLES.TALENT]: 'role-talent',
   [ROLES.EDITOR]: 'role-reviewer',
+  [ROLES.DESAIN_GRAFIS]: 'role-design',
 };
 
 function getStatusPillClass(status) {
@@ -415,7 +417,7 @@ export function renderUsers() {
     <div class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2>Matriks Kemampuan 3 Peran Inti</h2>
+          <h2>Matriks Kemampuan 5 Peran Inti</h2>
           <p>Ringkasan visibilitas menu & aksi antarmuka per peran · Keamanan server-side menunggu backend</p>
         </div>
         <span class="demo-badge">RBAC MATRIX</span>
