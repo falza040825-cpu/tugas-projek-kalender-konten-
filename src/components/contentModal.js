@@ -18,6 +18,7 @@ import {
   getCurrentUser,
   getRoleKeyForRole,
   getKetuaStageForItem,
+  getPreviousStageInfo,
   getAllPlatforms,
   addCustomPlatform,
   getAllCategories,
@@ -34,6 +35,7 @@ import {
   submitRoleWorkFlexible,
   ketuaApproveStage,
   ketuaReviseStage,
+  undoKetuaStage,
   publishContentWithLiveLink,
   updateContentByKetua,
 } from '../data/mockData.js';
@@ -1031,15 +1033,29 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
   if (!isKetua && roleKey) {
     const slot = item.assignedTeam?.[roleKey] || {};
-    const curIdx = TEAM_ROLE_DEFS.findIndex(d => d.key === roleKey);
-    const downstreamDefs = TEAM_ROLE_DEFS.slice(curIdx + 1).filter(d => item.assignedTeam?.[d.key]?.enabled);
     const isRevision = slot.status === 'revision';
     const talentSlot = item.assignedTeam?.talent || {};
     const hasTalentMedia = Boolean(talentSlot.mediaId);
 
-    const existingDestVal = slot.targetMode === 'direct' && slot.directTargetKey
-      ? `direct:${slot.directTargetKey}`
+    const existingDivVal = slot.targetMode === 'direct' && slot.directTargetKey
+      ? slot.directTargetKey
       : 'ketua';
+    const buildPeopleOptions = (divKey, preferredPerson = '') => {
+      if (!divKey || divKey === 'ketua') return [];
+      const roster = getPeopleForRoleKey(divKey);
+      const assigned = item.assignedTeam?.[divKey]?.assignee || '';
+      const merged = [];
+      const seen = new Set();
+      [preferredPerson, assigned, ...roster].forEach(n => {
+        const clean = String(n || '').trim();
+        if (!clean || seen.has(clean.toLowerCase())) return;
+        seen.add(clean.toLowerCase());
+        merged.push(clean);
+      });
+      return merged;
+    };
+    const initialPeople = buildPeopleOptions(existingDivVal, slot.directTargetAssignee || '');
+    const initialSelectedPerson = slot.directTargetAssignee || item.assignedTeam?.[existingDivVal]?.assignee || initialPeople[0] || '';
     const currentUrgency = slot.urgency || 'Biasa';
 
     bodyHtml = `
@@ -1169,41 +1185,49 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
           </div>
         `}
 
-        <!-- Dropdown Tujuan Kirim (Estafet Bebas) & Tingkat Urgensi -->
+        <!-- Dropdown 2-Tahap Tujuan Kirim (Pilih Divisi -> Pilih Nama Anggota) & Tingkat Urgensi -->
         <div class="wf-dispatch-box">
-          <div class="form-grid-2">
+          <div class="wf-handoff-grid">
             <div>
-              <label class="form-label" for="wf-target-dest">Tujuan Kirim (Estafet)</label>
-              <select id="wf-target-dest" class="form-control">
-                <option value="ketua" ${existingDestVal === 'ketua' ? 'selected' : ''}>
-                  Ketua Tim (Cek Dulu / Wajib ACC)
+              <label class="form-label" for="wf-target-division">1. Pilih Divisi / Tujuan Kirim</label>
+              <select id="wf-target-division" class="form-control">
+                <option value="ketua" ${existingDivVal === 'ketua' ? 'selected' : ''}>
+                  Ketua Tim (Review / ACC Dulu)
                 </option>
-                ${downstreamDefs.map(d => {
-                  const personName = item.assignedTeam[d.key]?.assignee || d.label;
-                  const val = `direct:${d.key}`;
-                  return `
-                    <option value="${val}" ${existingDestVal === val ? 'selected' : ''}>
-                      Langsung Kirim ke ${escapeHtml(d.label)} (${escapeHtml(personName)})
-                    </option>
-                  `;
-                }).join('')}
+                ${TEAM_ROLE_DEFS.map(d => `
+                  <option value="${escapeHtml(d.key)}" ${existingDivVal === d.key ? 'selected' : ''}>
+                    ${escapeHtml(d.label)}
+                  </option>
+                `).join('')}
               </select>
             </div>
 
-            <div>
-              <span class="form-label">Tingkat Urgensi Cek Ketua</span>
-              <div class="wf-urgency-pills" role="radiogroup" aria-label="Tingkat urgensi pengecekan">
-                ${URGENCY_LEVELS.map(lvl => `
-                  <label class="wf-urgency-option ${lvl === currentUrgency ? 'is-selected' : ''} urg-${lvl.toLowerCase()}">
-                    <input type="radio" name="wf-urgency" value="${lvl}" ${lvl === currentUrgency ? 'checked' : ''} />
-                    <span>${lvl === 'Penting' ? '🚨 ' : ''}${lvl}</span>
-                  </label>
+            <div id="wf-target-person-wrap" class="wf-target-person-wrap" style="${existingDivVal === 'ketua' ? 'display:none;' : ''}">
+              <label class="form-label" for="wf-target-person">2. Pilih Nama Anggota Tujuan</label>
+              <select id="wf-target-person" class="form-control">
+                ${initialPeople.map(person => `
+                  <option value="${escapeHtml(person)}" ${person === initialSelectedPerson ? 'selected' : ''}>
+                    ${escapeHtml(person)}
+                  </option>
                 `).join('')}
-              </div>
+              </select>
             </div>
           </div>
+
+          <div style="margin-top:10px;">
+            <span class="form-label">Tingkat Urgensi Pantauan Ketua Tim</span>
+            <div class="wf-urgency-pills" role="radiogroup" aria-label="Tingkat urgensi pengecekan">
+              ${URGENCY_LEVELS.map(lvl => `
+                <label class="wf-urgency-option ${lvl === currentUrgency ? 'is-selected' : ''} urg-${lvl.toLowerCase()}">
+                  <input type="radio" name="wf-urgency" value="${lvl}" ${lvl === currentUrgency ? 'checked' : ''} />
+                  <span>${lvl === 'Penting' ? '🚨 ' : ''}${lvl}</span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+
           <small class="wf-dispatch-note">
-            ℹ Semua kiriman (termasuk estafet langsung) tetap tampil di papan pantau <strong>Ketua Tim</strong>. Jika Ketua menekan <em>Revisi</em>, tugas otomatis ditarik kembali.
+            👁 <strong>Tembusan Otomatis Ketua Tim:</strong> Meski dikirim langsung ke anggota divisi tertentu, posisi &amp; urgensi kartu tetap ter-update penuh di papan pantau <strong>Ketua Tim</strong> (bisa ACC, Undo, atau Revisi/Recall).
           </small>
         </div>
 
@@ -1221,18 +1245,36 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
       </form>
     `;
   } else {
-    // ── KETUA TIM (Super Admin — Review Lengkap, ACC Tanpa Catatan, Revisi Wajib Catatan + Recall, Publikasi Live Link) ──
-    const activeStage = opts.focusStage || item.pendingChairmanReviewRole || getKetuaStageForItem(item);
+    // ── KETUA TIM (Super Admin — Review Lengkap, ACC Tanpa Catatan, Undo ACC, Revisi Wajib Catatan + Recall, Publikasi Live Link) ──
+    const currentBoardStage = getKetuaStageForItem(item);
+    const activeStage = opts.focusStage || currentBoardStage;
+    const prevStageInfo = getPreviousStageInfo(item);
     const activeRoleDefs = TEAM_ROLE_DEFS.filter(d => item.assignedTeam?.[d.key]?.enabled);
     const isAccProposal = item.status === 'Menunggu ACC Ketua';
     const isSiapTayang = activeStage === 'siap' || item.status === 'Siap Tayang';
     const isPublished = activeStage === 'published' || item.status === 'Dipublikasikan';
     const canReviewStage = ['copywriter', 'talent', 'editor', 'desainGrafis', 'review'].includes(activeStage) && !isAccProposal && !isSiapTayang && !isPublished;
 
+    const pendingSenderKey = item.pendingChairmanReviewRole || '';
+    const pendingSenderSlot = pendingSenderKey ? item.assignedTeam?.[pendingSenderKey] : null;
+    const isDirectEstafet = Boolean(pendingSenderSlot && pendingSenderSlot.targetMode === 'direct' && pendingSenderSlot.directTargetKey);
+    const directSenderDef = isDirectEstafet ? TEAM_ROLE_DEFS.find(d => d.key === pendingSenderKey) : null;
+    const directNextDef = isDirectEstafet ? TEAM_ROLE_DEFS.find(d => d.key === pendingSenderSlot.directTargetKey) : null;
+    const directNextAssignee = isDirectEstafet
+      ? (pendingSenderSlot.directTargetAssignee || item.assignedTeam?.[pendingSenderSlot.directTargetKey]?.assignee || directNextDef?.label || '')
+      : '';
     const reviewingDef = TEAM_ROLE_DEFS.find(d => d.key === activeStage);
-    const reviewingSlot = reviewingDef ? item.assignedTeam?.[activeStage] : null;
-    const isDirectEstafet = Boolean(reviewingSlot && reviewingSlot.targetMode === 'direct' && reviewingSlot.directTargetKey);
-    const directNextDef = isDirectEstafet ? TEAM_ROLE_DEFS.find(d => d.key === reviewingSlot.directTargetKey) : null;
+
+    const undoButtonHtml = prevStageInfo ? `
+      <button
+        type="button"
+        class="btn-undo-stage btn-undo-stage-modal"
+        id="btn-ketua-undo-stage"
+        title="Batalkan perpindahan tahap &amp; kembalikan ke ${escapeHtml(prevStageInfo.stageLabel)}"
+      >
+        ↩ Kembalikan Alur (${escapeHtml(prevStageInfo.stageLabel)})
+      </button>
+    ` : '';
 
     bodyHtml = `
       ${isAccProposal ? `
@@ -1259,9 +1301,12 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
             <input id="wk-live-post-url" type="url" class="form-control" value="${escapeHtml(item.livePostUrl || '')}" placeholder="https://www.instagram.com/reel/... / TikTok / YouTube" />
             <div id="wk-live-url-error" class="form-error" role="alert" style="display:none;"></div>
           </div>
-          <button type="button" class="btn-primary" id="btn-mark-published">
-            📡 Tandai Sudah Tayang (Publikasi)
-          </button>
+          <div class="wf-approval-actions">
+            <button type="button" class="btn-primary" id="btn-mark-published">
+              📡 Tandai Sudah Tayang (Publikasi)
+            </button>
+            ${undoButtonHtml}
+          </div>
         </div>
       ` : ''}
 
@@ -1271,7 +1316,10 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
             <strong>📡 Konten Sudah Tayang (Publikasi)</strong>
             <small>Seluruh tahapan produksi tuntas dan tercatat di Kalender serta Aset &amp; File.</small>
           </div>
-          ${hasLiveUrl ? `<a href="${escapeHtml(item.livePostUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="height:34px;font-size:11.5px;">Lihat Postingan Live ↗</a>` : ''}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            ${hasLiveUrl ? `<a href="${escapeHtml(item.livePostUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="height:34px;font-size:11.5px;">Lihat Postingan Live ↗</a>` : ''}
+            ${undoButtonHtml}
+          </div>
         </div>
       ` : ''}
 
@@ -1281,17 +1329,17 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
             <div class="wf-section-label" style="margin-bottom:0;color:#FDE68A;">
               KEPUTUSAN KETUA TIM · ${escapeHtml(activeStage === 'review' ? 'REVIEW AKHIR' : `TAHAP ${reviewingDef?.label?.toUpperCase() || ''}`)}
             </div>
-            ${item.submissionUrgency === 'Penting' ? `<span class="pip-urgency-badge is-penting">🚨 URGENSI PENTING</span>` : ''}
+            ${item.submissionUrgency === 'Penting' ? `<span class="pip-urgency-badge is-penting">🚨 URGENSI PENTING</span>` : item.submissionUrgency === 'Sedang' ? `<span class="pip-urgency-badge is-sedang">⚡ URGENSI SEDANG</span>` : ''}
           </div>
 
           ${isDirectEstafet ? `
             <p class="wf-recall-hint">
-              ⚡ Kiriman ini diteruskan estafet langsung ke <strong>${escapeHtml(directNextDef?.label || 'tahap berikutnya')}</strong>.
-              Klik <strong>Revisi</strong> jika ingin <strong>menarik otomatis (Recall)</strong> tugas dari antrean ${escapeHtml(directNextDef?.label || 'berikutnya')}.
+              ⚡ Tembusan Estafet Langsung: <strong>${escapeHtml(directSenderDef?.label || 'Tim')}</strong> → <strong>${escapeHtml(directNextDef?.label || 'Berikutnya')} (${escapeHtml(directNextAssignee)})</strong>.
+              Klik <strong>Revisi</strong> untuk <strong>menarik otomatis (Recall)</strong> tugas dari ${escapeHtml(directNextAssignee)}, atau klik <strong>↩ Kembalikan Alur</strong> untuk membatalkan perpindahan.
             </p>
           ` : `
             <p style="font-size:12px;color:rgba(255,255,255,0.78);margin:6px 0 10px;">
-              Klik <strong>ACC &amp; Lanjutkan</strong> untuk langsung menyetujui tanpa catatan, atau klik <strong>Revisi</strong> untuk mengisi catatan perbaikan.
+              Klik <strong>ACC &amp; Lanjutkan</strong> untuk langsung menyetujui tanpa catatan, <strong>Revisi</strong> untuk mengisi catatan perbaikan, atau <strong>↩ Kembalikan Alur</strong> jika salah ACC.
             </p>
           `}
 
@@ -1302,6 +1350,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
             <button type="button" class="btn-delete-soft" id="btn-ketua-toggle-revise">
               🔄 Revisi
             </button>
+            ${undoButtonHtml}
           </div>
 
           <!-- Kolom Catatan Perbaikan Ketua Tim HANYA muncul saat tombol Revisi diklik -->
@@ -1552,15 +1601,49 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
       renderApp();
     });
 
-    // Submit Hasil Kerja Fleksibel (Wajib ACC Ketua atau Estafet Langsung + Urgensi + IndexedDB)
+    // Dynamic 2-step recipient dropdown: Pilih Divisi -> Pilih Nama Anggota
+    const targetDivSelect = document.querySelector('#wf-target-division');
+    const targetPersonWrap = document.querySelector('#wf-target-person-wrap');
+    const targetPersonSelect = document.querySelector('#wf-target-person');
+
+    const syncTargetPersonOptions = (divKey) => {
+      if (!targetPersonWrap || !targetPersonSelect) return;
+      if (!divKey || divKey === 'ketua') {
+        targetPersonWrap.style.display = 'none';
+        targetPersonSelect.innerHTML = '';
+        return;
+      }
+      const roster = getPeopleForRoleKey(divKey);
+      const assigned = item.assignedTeam?.[divKey]?.assignee || '';
+      const merged = [];
+      const seen = new Set();
+      [assigned, ...roster].forEach(n => {
+        const clean = String(n || '').trim();
+        if (!clean || seen.has(clean.toLowerCase())) return;
+        seen.add(clean.toLowerCase());
+        merged.push(clean);
+      });
+      targetPersonSelect.innerHTML = merged
+        .map((person, idx) => `<option value="${escapeHtml(person)}" ${idx === 0 ? 'selected' : ''}>${escapeHtml(person)}</option>`)
+        .join('');
+      targetPersonWrap.style.display = '';
+    };
+
+    targetDivSelect?.addEventListener('change', () => {
+      syncTargetPersonOptions(targetDivSelect.value);
+    });
+
+    // Submit Hasil Kerja Fleksibel (Wajib ACC Ketua atau Estafet 2-Tahap ke Anggota + Tembusan Ketua + Urgensi + IndexedDB)
     document.querySelector('#wf-member-submit-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const errEl = document.querySelector('#wf-member-error');
-      const destVal = document.querySelector('#wf-target-dest')?.value || 'ketua';
+      const divVal = document.querySelector('#wf-target-division')?.value || 'ketua';
+      const personVal = document.querySelector('#wf-target-person')?.value || '';
       const urgencyVal = document.querySelector('input[name="wf-urgency"]:checked')?.value || 'Biasa';
-      const isDirect = destVal.startsWith('direct:');
+      const isDirect = divVal !== 'ketua';
       const targetMode = isDirect ? 'direct' : 'ketua';
-      const directTargetKey = isDirect ? destVal.replace('direct:', '') : '';
+      const directTargetKey = isDirect ? divVal : '';
+      const directTargetAssignee = isDirect ? personVal : '';
 
       const slot = item.assignedTeam?.[roleKey] || {};
       let payload = {
@@ -1568,6 +1651,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         roleKey,
         targetMode,
         directTargetKey,
+        directTargetAssignee,
         urgency: urgencyVal,
       };
 
@@ -1635,9 +1719,10 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
       closeModal();
       const targetDef = directTargetKey ? TEAM_ROLE_DEFS.find(d => d.key === directTargetKey) : null;
+      const targetPersonLabel = directTargetAssignee || targetDef?.label || '';
       showToast(
         isDirect && targetDef
-          ? `"${item.title}" langsung dikirim estafet ke ${targetDef.label} (terpantau di papan Ketua Tim · Urgensi: ${urgencyVal}).`
+          ? `"${item.title}" langsung dikirim ke ${targetPersonLabel} (${targetDef.label}) + tembusan papan Ketua Tim (Urgensi: ${urgencyVal}).`
           : `"${item.title}" dikirim untuk ACC Ketua Tim (Urgensi: ${urgencyVal}).`
       );
       renderApp();
@@ -1646,7 +1731,27 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
   // ── Bindings untuk Ketua Tim ──
   if (isKetua) {
-    const activeStage = opts.focusStage || item.pendingChairmanReviewRole || getKetuaStageForItem(item);
+    const activeStage = opts.focusStage || getKetuaStageForItem(item);
+    const pendingDirectSender =
+      item.pendingChairmanReviewRole &&
+      item.assignedTeam?.[item.pendingChairmanReviewRole]?.targetMode === 'direct'
+        ? item.pendingChairmanReviewRole
+        : '';
+
+    // Tombol Kembalikan ke Alur Sebelumnya (Undo ACC)
+    document.querySelector('#btn-ketua-undo-stage')?.addEventListener('click', () => {
+      const res = undoKetuaStage(item.id);
+      if (!res.ok) {
+        showToast(res.error || 'Tidak dapat mengembalikan alur.');
+        return;
+      }
+      closeModal();
+      const recallMsg = res.recalledRoles?.length
+        ? ` · Estafet di ${res.recalledRoles.join(', ')} otomatis ditarik.`
+        : '';
+      showToast(`"${item.title}" dikembalikan ke ${res.toStageLabel} (Undo ACC)${recallMsg}`);
+      renderApp();
+    });
 
     document.querySelector('#btn-wf-delete-content')?.addEventListener('click', () => {
       closeModal();
@@ -1706,7 +1811,8 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         revNoteInput?.focus();
         return;
       }
-      const res = ketuaReviseStage({ id: item.id, roleKey: activeStage, revisionNote: note });
+      const reviseRoleKey = pendingDirectSender || activeStage;
+      const res = ketuaReviseStage({ id: item.id, roleKey: reviseRoleKey, revisionNote: note });
       if (!res.ok) {
         if (revErrEl) {
           revErrEl.textContent = res.error;

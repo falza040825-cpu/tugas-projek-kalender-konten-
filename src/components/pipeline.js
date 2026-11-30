@@ -16,8 +16,10 @@ import {
   getCurrentUser,
   getRoleKeyForRole,
   getKetuaStageForItem,
+  getPreviousStageInfo,
   getMemberColumnForItem,
   ketuaBatchApproveColumn,
+  undoKetuaStage,
 } from '../data/mockData.js';
 import { openNewContentModal, openContentWorkflowModal } from './contentModal.js';
 import { escapeHtml, isValidHttpUrl, normalizePlatformClass } from '../utils/helpers.js';
@@ -70,11 +72,17 @@ function renderUrgencyPill(urgency) {
 
 function renderKetuaCard(item, stage) {
   const isUrgentPenting = item.submissionUrgency === 'Penting';
-  const reviewSlot = item.pendingChairmanReviewRole
-    ? item.assignedTeam?.[item.pendingChairmanReviewRole]
-    : (stage.roleKey && stage.roleKey !== 'review' ? item.assignedTeam?.[stage.roleKey] : null);
-  const isDirectRelay = Boolean(reviewSlot && reviewSlot.targetMode === 'direct' && reviewSlot.directTargetKey && item.pendingChairmanReviewRole);
-  const directTargetDef = isDirectRelay ? TEAM_ROLE_DEFS.find(d => d.key === reviewSlot.directTargetKey) : null;
+  const stageSlot = stage.roleKey && stage.roleKey !== 'review' ? item.assignedTeam?.[stage.roleKey] : null;
+  const pendingSenderKey = item.pendingChairmanReviewRole || '';
+  const pendingSenderSlot = pendingSenderKey ? item.assignedTeam?.[pendingSenderKey] : null;
+  const isDirectRelay = Boolean(pendingSenderSlot && pendingSenderSlot.targetMode === 'direct' && pendingSenderSlot.directTargetKey);
+  const directSenderDef = isDirectRelay ? TEAM_ROLE_DEFS.find(d => d.key === pendingSenderKey) : null;
+  const directTargetDef = isDirectRelay ? TEAM_ROLE_DEFS.find(d => d.key === pendingSenderSlot.directTargetKey) : null;
+  const directTargetAssignee = isDirectRelay
+    ? (pendingSenderSlot.directTargetAssignee || item.assignedTeam?.[pendingSenderSlot.directTargetKey]?.assignee || directTargetDef?.label || '')
+    : '';
+  const reviewSlot = stageSlot || pendingSenderSlot;
+  const prevInfo = getPreviousStageInfo(item);
   const isBatchChecked = stage.batchable && getBatchSet(stage.id).has(item.id);
   const isPendingProposal = item.status === 'Menunggu ACC Ketua';
   const hasLiveLink = isValidHttpUrl(item.livePostUrl);
@@ -113,9 +121,9 @@ function renderKetuaCard(item, stage) {
       ${isPendingProposal ? `
         <div class="pip-relay-tag is-acc">📝 Pengajuan Jadwal · Menunggu ACC Ketua</div>
       ` : isDirectRelay ? `
-        <div class="pip-relay-tag is-direct">⚡ Estafet Langsung → ${escapeHtml(directTargetDef?.label || 'Berikutnya')} · Bisa Recall</div>
-      ` : item.pendingChairmanReviewRole ? `
-        <div class="pip-relay-tag is-waiting">⏳ Menunggu ACC Ketua (${escapeHtml(TEAM_ROLE_DEFS.find(d => d.key === item.pendingChairmanReviewRole)?.label || '')})</div>
+        <div class="pip-relay-tag is-direct">⚡ Estafet ${escapeHtml(directSenderDef?.label || '')} → ${escapeHtml(directTargetAssignee)} (${escapeHtml(directTargetDef?.label || '')}) · Bisa Recall</div>
+      ` : pendingSenderKey ? `
+        <div class="pip-relay-tag is-waiting">⏳ Menunggu ACC Ketua (${escapeHtml(TEAM_ROLE_DEFS.find(d => d.key === pendingSenderKey)?.label || '')})</div>
       ` : ''}
 
       ${reviewSlot?.status === 'revision' && reviewSlot.revisionNote ? `
@@ -133,16 +141,25 @@ function renderKetuaCard(item, stage) {
       <div class="pip-card-footer">
         <span class="assignee-chip">
           <span class="mini-avatar">${escapeHtml(item.initials)}</span>
-          <span>${escapeHtml((reviewSlot?.assignee || item.owner || 'Tim').split(' ')[0])}</span>
+          <span>${escapeHtml((stageSlot?.assignee || reviewSlot?.assignee || item.owner || 'Tim').split(' ')[0])}</span>
         </span>
         <span class="pip-pub-date">↗ ${escapeHtml(item.pubDate)}</span>
       </div>
 
-      <div class="pip-card-controls">
-        <span class="pip-stage-mini-hint">${escapeHtml(item.displayStage || item.status)}</span>
+      <div class="pip-card-controls pip-card-controls-ketua">
+        ${prevInfo ? `
+          <button
+            type="button"
+            class="btn-undo-stage"
+            data-undo-stage-id="${escapeHtml(item.id)}"
+            title="Kembalikan ke tahap sebelumnya: ${escapeHtml(prevInfo.stageLabel)}"
+          >
+            ↩ Kembalikan Alur
+          </button>
+        ` : `<span class="pip-stage-mini-hint">${escapeHtml(item.displayStage || item.status)}</span>`}
         <button
           type="button"
-          class="${stage.id === 'siap' || isUrgentPenting || item.pendingChairmanReviewRole ? 'btn-primary' : 'btn-secondary'} pip-open-btn"
+          class="${stage.id === 'siap' || isUrgentPenting || pendingSenderKey ? 'btn-primary' : 'btn-secondary'} pip-open-btn"
           data-wf-id="${escapeHtml(item.id)}"
           data-wf-stage="${escapeHtml(stage.id)}"
           style="padding:5px 11px;font-size:10.5px;height:auto;"
@@ -238,10 +255,14 @@ function renderMemberCard(item, colId, role) {
         </div>
       ` : ''}
 
+      ${isTodo && slot.assignee ? `
+        <div class="pip-recipient-chip">🎯 Ditugaskan ke: <strong>${escapeHtml(slot.assignee)}</strong></div>
+      ` : ''}
+
       ${isWaiting ? `
         <div class="pip-relay-tag ${slot.targetMode === 'direct' ? 'is-direct' : 'is-waiting'}">
           ${slot.targetMode === 'direct' && nextTargetDef
-            ? `⚡ Dikirim Estafet → ${escapeHtml(nextTargetDef.label)} (Dipantau Ketua)`
+            ? `⚡ Dikirim Estafet → ${escapeHtml(slot.directTargetAssignee || nextTargetDef.label)} (${escapeHtml(nextTargetDef.label)}) · Tembusan Ketua`
             : '⏳ Menunggu ACC Ketua Tim'}
         </div>
       ` : ''}
@@ -499,6 +520,23 @@ export function attachPipelineEvents(renderApp, showToast) {
         set.clear();
         const stageLabel = KETUA_PIPELINE_STAGES.find(s => s.id === col)?.label || col;
         showToast(`${count} konten di kolom "${stageLabel}" berhasil di-ACC massal dan diteruskan ke tahap berikutnya!`);
+        renderApp();
+      });
+    });
+
+    // Tombol Kembalikan Alur (Undo ACC) langsung dari kartu Ketua Tim
+    document.querySelectorAll('[data-undo-stage-id]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const res = undoKetuaStage(btn.dataset.undoStageId);
+        if (!res.ok) {
+          showToast(res.error || 'Tidak dapat mengembalikan alur.');
+          return;
+        }
+        const recallMsg = res.recalledRoles?.length
+          ? ` · Estafet di ${res.recalledRoles.join(', ')} ditarik otomatis.`
+          : '';
+        showToast(`"${res.item.title}" dikembalikan ke ${res.toStageLabel} (Undo ACC)${recallMsg}`);
         renderApp();
       });
     });
