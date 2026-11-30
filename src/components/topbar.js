@@ -1,6 +1,6 @@
 import {
   getCurrentUser,
-  notificationsData,
+  getNotificationsForRole,
   availableRoles,
   ROLES,
 } from '../data/mockData.js';
@@ -10,7 +10,7 @@ export function renderTopbar(currentRoute, globalSearchQuery = '', ambientDeep =
   const user = getCurrentUser();
   const role = user?.role || 'Copywriter';
   const firstName = (user?.name || 'Tim').split(' ')[0];
-  const unreadCount = notificationsData.filter(n => !n.read).length;
+  const unreadCount = getNotificationsForRole(role).filter(n => !n.read).length;
   const isKetua = role === ROLES.KETUA_TIM;
   const isOverview = currentRoute === 'Overview';
 

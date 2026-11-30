@@ -1,48 +1,38 @@
 /**
- * Alur Produksi (Pipeline) — Yayasan Motivator Qur'an (RBAC Conditional UI)
- * 7 tahap produksi terpadu · Ketua Tim kontrol penuh; Copywriter fokus Naskah → Siap Edit; Editor fokus Siap Edit → Menunggu Review
+ * Alur Produksi (Pipeline) 5-Peran End-to-End — Yayasan Motivator Qur'an
+ * - Ketua Tim: Papan pantau lengkap 8 tahap (Ide -> Copywriter -> Talent -> Editor -> Desain Grafis -> Review Akhir -> Siap Tayang -> Publikasi)
+ *   lengkap dengan sorotan urgensi PENTING, pantauan estafet langsung (bisa Recall), & ACC Massal terpisah per kolom.
+ * - Anggota Tim (Copywriter, Talent, Editor, Desain Grafis): 4 kolom fokus (Tugas Baru, Menunggu ACC, Revisi, Selesai)
+ *   terfilter ketat hanya untuk peran login & hanya muncul di Tugas Baru jika tahap sebelumnya sudah meneruskan tugas.
  */
 
 import {
   ROLES,
-  pipelineStages,
+  TEAM_ROLE_DEFS,
+  KETUA_PIPELINE_STAGES,
+  MEMBER_PIPELINE_COLUMNS,
   pipelineItems,
   getAllPlatforms,
   getCurrentUser,
-  getRolePermissions,
-  movePipelineStageByRole,
+  getRoleKeyForRole,
+  getKetuaStageForItem,
+  getMemberColumnForItem,
+  ketuaBatchApproveColumn,
 } from '../data/mockData.js';
 import { openNewContentModal, openContentWorkflowModal } from './contentModal.js';
 import { escapeHtml, isValidHttpUrl, normalizePlatformClass } from '../utils/helpers.js';
 
 let pipelineState = {
   filterPlatform: 'Semua',
+  // Pilihan ACC Massal terpisah per kolom (stageId -> Set<itemId>)
+  batchSelections: {},
 };
 
-const STAGE_IDS = pipelineStages.map(s => s.id);
-
-function getVisibleStagesForRole(role) {
-  if (role === ROLES.COPYWRITER) {
-    return pipelineStages.filter(s => ['ide', 'naskah', 'revisi'].includes(s.id));
+function getBatchSet(stageId) {
+  if (!pipelineState.batchSelections[stageId]) {
+    pipelineState.batchSelections[stageId] = new Set();
   }
-  if (role === ROLES.EDITOR) {
-    return pipelineStages.filter(s => s.id === 'siap-edit');
-  }
-  return pipelineStages;
-}
-
-function stageOf(id) {
-  return pipelineStages.find(s => s.id === id);
-}
-
-function prevStage(stageId) {
-  const idx = STAGE_IDS.indexOf(stageId);
-  return idx > 0 ? STAGE_IDS[idx - 1] : null;
-}
-
-function nextStage(stageId) {
-  const idx = STAGE_IDS.indexOf(stageId);
-  return idx < STAGE_IDS.length - 1 ? STAGE_IDS[idx + 1] : null;
+  return pipelineState.batchSelections[stageId];
 }
 
 function applyPlatformFilter(items) {
@@ -53,102 +43,329 @@ function applyPlatformFilter(items) {
   );
 }
 
-function renderPipelineCard(item, role) {
-  const isKetua = role === ROLES.KETUA_TIM;
-  const prev = isKetua ? prevStage(item.stage) : null;
-  const next = isKetua ? nextStage(item.stage) : null;
-  const hasRaw = isValidHttpUrl(item.rawFootageUrl);
+function renderDivisionMiniDots(item) {
+  const activeDefs = TEAM_ROLE_DEFS.filter(d => item.assignedTeam?.[d.key]?.enabled);
+  if (activeDefs.length === 0) return '';
+  return `
+    <div class="cal-team-dots" style="margin-top:6px;">
+      ${activeDefs.map(def => {
+        const sl = item.assignedTeam[def.key];
+        const done = Boolean(sl?.done);
+        const tip = `${def.label} (${sl?.assignee || def.label}): ${done ? 'Selesai ✓' : (sl?.status === 'revision' ? 'Revisi' : sl?.status === 'waiting_acc' ? 'Menunggu ACC' : 'Belum ✕')}`;
+        return `<span class="cal-team-dot ${done ? 'is-done' : 'is-pending'}" style="background:${def.color};" title="${escapeHtml(tip)}">${done ? '✓' : '✕'}</span>`;
+      }).join('')}
+    </div>
+  `;
+}
 
-  const actionLabel = role === ROLES.COPYWRITER
-    ? 'Tulis Naskah'
-    : role === ROLES.EDITOR
-      ? 'Input Output'
-      : (item.stage === 'review' ? 'Review' : 'Kelola');
+function renderUrgencyPill(urgency) {
+  if (urgency === 'Penting') {
+    return `<span class="pip-urgency-badge is-penting">🚨 PENTING</span>`;
+  }
+  if (urgency === 'Sedang') {
+    return `<span class="pip-urgency-badge is-sedang">⚡ Sedang</span>`;
+  }
+  return '';
+}
+
+function renderKetuaCard(item, stage) {
+  const isUrgentPenting = item.submissionUrgency === 'Penting';
+  const reviewSlot = item.pendingChairmanReviewRole
+    ? item.assignedTeam?.[item.pendingChairmanReviewRole]
+    : (stage.roleKey && stage.roleKey !== 'review' ? item.assignedTeam?.[stage.roleKey] : null);
+  const isDirectRelay = Boolean(reviewSlot && reviewSlot.targetMode === 'direct' && reviewSlot.directTargetKey && item.pendingChairmanReviewRole);
+  const directTargetDef = isDirectRelay ? TEAM_ROLE_DEFS.find(d => d.key === reviewSlot.directTargetKey) : null;
+  const isBatchChecked = stage.batchable && getBatchSet(stage.id).has(item.id);
+  const isPendingProposal = item.status === 'Menunggu ACC Ketua';
+  const hasLiveLink = isValidHttpUrl(item.livePostUrl);
+
+  const actionLabel = stage.id === 'siap'
+    ? '📡 Publikasi'
+    : stage.id === 'published'
+      ? 'Lihat Detail'
+      : isPendingProposal
+        ? 'ACC Jadwal'
+        : 'Review / Kelola';
 
   return `
-    <div class="pip-card" data-pip-id="${escapeHtml(item.id)}">
+    <article class="pip-card ${isUrgentPenting ? 'is-urgent-penting' : ''} ${isPendingProposal ? 'is-pending-acc' : ''}" data-pip-id="${escapeHtml(item.id)}">
       <div class="pip-card-header">
-        <span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span>
-        <span class="pip-cat">${escapeHtml(item.category)}</span>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          ${stage.batchable ? `
+            <label class="pip-batch-check-wrap" title="Pilih untuk ACC Massal kolom ${escapeHtml(stage.label)}">
+              <input
+                type="checkbox"
+                class="pip-batch-checkbox"
+                data-batch-col="${escapeHtml(stage.id)}"
+                data-batch-id="${escapeHtml(item.id)}"
+                ${isBatchChecked ? 'checked' : ''}
+              />
+            </label>
+          ` : ''}
+          <span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span>
+          <span class="pip-cat">${escapeHtml(item.category)}</span>
+        </div>
+        ${renderUrgencyPill(item.submissionUrgency)}
       </div>
+
       <div class="pip-card-title">${escapeHtml(item.title)}</div>
 
-      ${role === ROLES.EDITOR ? `
-        <div class="pip-role-hints">
-          <span>${hasRaw ? '📁 Raw Drive siap' : '📁 Belum ada Drive'}</span>
-          <span>·</span>
-          <span>${item.script ? '✍️ Naskah tersedia' : 'Naskah kosong'}</span>
-        </div>
+      ${isPendingProposal ? `
+        <div class="pip-relay-tag is-acc">📝 Pengajuan Jadwal · Menunggu ACC Ketua</div>
+      ` : isDirectRelay ? `
+        <div class="pip-relay-tag is-direct">⚡ Estafet Langsung → ${escapeHtml(directTargetDef?.label || 'Berikutnya')} · Bisa Recall</div>
+      ` : item.pendingChairmanReviewRole ? `
+        <div class="pip-relay-tag is-waiting">⏳ Menunggu ACC Ketua (${escapeHtml(TEAM_ROLE_DEFS.find(d => d.key === item.pendingChairmanReviewRole)?.label || '')})</div>
       ` : ''}
+
+      ${reviewSlot?.status === 'revision' && reviewSlot.revisionNote ? `
+        <div class="pip-revision-preview">🔄 Revisi: ${escapeHtml(reviewSlot.revisionNote)}</div>
+      ` : ''}
+
+      ${stage.id === 'published' && hasLiveLink ? `
+        <a href="${escapeHtml(item.livePostUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link" style="font-size:11px;display:inline-block;margin-top:4px;">
+          🔗 Postingan Live ↗
+        </a>
+      ` : ''}
+
+      ${renderDivisionMiniDots(item)}
 
       <div class="pip-card-footer">
         <span class="assignee-chip">
           <span class="mini-avatar">${escapeHtml(item.initials)}</span>
-          <span>${escapeHtml(item.owner.split(' ')[0])}</span>
+          <span>${escapeHtml((reviewSlot?.assignee || item.owner || 'Tim').split(' ')[0])}</span>
         </span>
         <span class="pip-pub-date">↗ ${escapeHtml(item.pubDate)}</span>
       </div>
 
       <div class="pip-card-controls">
-        ${isKetua ? `
-          <div style="display:flex;gap:4px;">
-            ${prev ? `<button type="button" class="pip-move-btn prev" data-pip-id="${escapeHtml(item.id)}" data-pip-dir="prev" title="Kembalikan ke ${escapeHtml(stageOf(prev)?.label)}" aria-label="Pindah ${escapeHtml(item.title)} ke tahap sebelumnya">←</button>` : ''}
-            ${next ? `<button type="button" class="pip-move-btn next" data-pip-id="${escapeHtml(item.id)}" data-pip-dir="next" title="Maju ke ${escapeHtml(stageOf(next)?.label)}" aria-label="Pindah ${escapeHtml(item.title)} ke tahap berikutnya">→</button>` : ''}
-          </div>
-        ` : '<span></span>'}
-        <button type="button" class="btn-secondary pip-open-btn" data-wf-id="${escapeHtml(item.id)}" style="padding:4px 9px;font-size:10px;">
-          ${escapeHtml(actionLabel)}
+        <span class="pip-stage-mini-hint">${escapeHtml(item.displayStage || item.status)}</span>
+        <button
+          type="button"
+          class="${stage.id === 'siap' || isUrgentPenting || item.pendingChairmanReviewRole ? 'btn-primary' : 'btn-secondary'} pip-open-btn"
+          data-wf-id="${escapeHtml(item.id)}"
+          data-wf-stage="${escapeHtml(stage.id)}"
+          style="padding:5px 11px;font-size:10.5px;height:auto;"
+        >
+          ${actionLabel}
         </button>
       </div>
-    </div>
+    </article>
   `;
 }
 
-function renderStageColumn(stage, items, role) {
-  const stageItems = items.filter(i => i.stage === stage.id);
+function renderKetuaColumn(stage, items) {
+  const stageItems = items.filter(i => getKetuaStageForItem(i) === stage.id);
+  const selectedSet = getBatchSet(stage.id);
+  // Bersihkan ID yang sudah pindah kolom
+  [...selectedSet].forEach(id => {
+    if (!stageItems.some(i => i.id === id)) selectedSet.delete(id);
+  });
+  const selectedCount = selectedSet.size;
+  const urgentCount = stageItems.filter(i => i.submissionUrgency === 'Penting').length;
+
   return `
-    <div class="pip-col ${role === ROLES.EDITOR ? 'pip-col-wide' : ''}" data-stage="${stage.id}">
+    <div class="pip-col pip-col-ketua" data-stage="${escapeHtml(stage.id)}">
       <div class="pip-col-head">
         <span class="pip-stage-icon" aria-hidden="true">${stage.icon}</span>
-        <span class="pip-stage-label">${stage.label}</span>
+        <span class="pip-stage-label">${escapeHtml(stage.label)}</span>
+        ${urgentCount > 0 ? `<span class="pip-col-urgent-dot" title="${urgentCount} kiriman PENTING">${urgentCount}!</span>` : ''}
         <span class="pip-count-badge">${stageItems.length}</span>
       </div>
+
+      ${stage.batchable && stageItems.length > 0 ? `
+        <div class="pip-col-batch-bar">
+          <label class="pip-select-all-label">
+            <input
+              type="checkbox"
+              class="pip-batch-select-all"
+              data-batch-all-col="${escapeHtml(stage.id)}"
+              ${selectedCount > 0 && selectedCount === stageItems.length ? 'checked' : ''}
+            />
+            <span>Pilih semua</span>
+          </label>
+          <button
+            type="button"
+            class="pip-batch-acc-btn"
+            data-batch-approve="${escapeHtml(stage.id)}"
+            ${selectedCount === 0 ? 'disabled' : ''}
+          >
+            ✓ ACC Terpilih (${selectedCount})
+          </button>
+        </div>
+      ` : ''}
+
       <div class="pip-col-body">
         ${stageItems.length > 0
-      ? stageItems.map(i => renderPipelineCard(i, role)).join('')
-      : '<div class="pip-empty">Tidak ada item pada tahap ini</div>'
-    }
+          ? stageItems.map(i => renderKetuaCard(i, stage)).join('')
+          : '<div class="pip-empty">Tidak ada konten pada tahap ini</div>'}
       </div>
     </div>
   `;
 }
 
-function renderPipelineStats(allFilteredItems, role) {
-  const siapEdit = allFilteredItems.filter(i => i.stage === 'siap-edit').length;
-  const review = allFilteredItems.filter(i => i.stage === 'review').length;
-  const naskah = allFilteredItems.filter(i => ['ide', 'naskah', 'revisi'].includes(i.stage)).length;
-  const publishedOrReady = allFilteredItems.filter(i => ['siap', 'published'].includes(i.stage)).length;
+function renderMemberCard(item, colId, role) {
+  const roleKey = getRoleKeyForRole(role);
+  const slot = item.assignedTeam?.[roleKey] || {};
+  const isRevision = colId === 'revision';
+  const isTodo = colId === 'todo';
+  const isWaiting = colId === 'waiting_acc';
+  const isDone = colId === 'done';
+
+  const nextTargetDef = slot.directTargetKey ? TEAM_ROLE_DEFS.find(d => d.key === slot.directTargetKey) : null;
+  const ctaLabel = isRevision
+    ? '🔄 Perbaiki Tugas'
+    : isTodo
+      ? 'Kerjakan Tugas →'
+      : isWaiting
+        ? 'Lihat / Edit Kiriman'
+        : 'Lihat Hasil ✓';
+
+  return `
+    <article class="pip-card ${isRevision ? 'is-member-revision' : ''} ${isDone ? 'is-member-done' : ''}" data-pip-id="${escapeHtml(item.id)}">
+      <div class="pip-card-header">
+        <span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span>
+        <span class="pip-cat">${escapeHtml(item.category)}</span>
+        ${slot.urgency && isWaiting ? renderUrgencyPill(slot.urgency) : ''}
+      </div>
+
+      <div class="pip-card-title">${escapeHtml(item.title)}</div>
+
+      ${isRevision && slot.revisionNote ? `
+        <div class="pip-revision-alert-box">
+          <strong>Catatan Revisi Ketua Tim:</strong>
+          <p>${escapeHtml(slot.revisionNote)}</p>
+        </div>
+      ` : ''}
+
+      ${isWaiting ? `
+        <div class="pip-relay-tag ${slot.targetMode === 'direct' ? 'is-direct' : 'is-waiting'}">
+          ${slot.targetMode === 'direct' && nextTargetDef
+            ? `⚡ Dikirim Estafet → ${escapeHtml(nextTargetDef.label)} (Dipantau Ketua)`
+            : '⏳ Menunggu ACC Ketua Tim'}
+        </div>
+      ` : ''}
+
+      ${isDone ? `
+        <div class="pip-relay-tag is-done">✓ Bagian ${escapeHtml(role)} Selesai &amp; Di-ACC</div>
+      ` : ''}
+
+      ${slot.mediaName ? `
+        <div class="pip-media-chip">📎 ${escapeHtml(slot.mediaName)}</div>
+      ` : ''}
+
+      <div class="pip-card-footer">
+        <span class="assignee-chip">
+          <span class="mini-avatar">${escapeHtml(item.initials)}</span>
+          <span>${escapeHtml(slot.assignee || role)}</span>
+        </span>
+        <span class="pip-pub-date">Deadline: ${escapeHtml(item.pubDate)}</span>
+      </div>
+
+      <div class="pip-card-controls">
+        <span class="pip-stage-mini-hint">${escapeHtml(item.priority === 'Tinggi' ? '⚑ Prioritas Tinggi' : 'Prioritas Normal')}</span>
+        <button
+          type="button"
+          class="${isTodo || isRevision ? 'btn-primary' : 'btn-secondary'} pip-open-btn"
+          data-wf-id="${escapeHtml(item.id)}"
+          style="padding:5px 12px;font-size:11px;height:auto;"
+        >
+          ${ctaLabel}
+        </button>
+      </div>
+    </article>
+  `;
+}
+
+function renderMemberBoard(items, role) {
+  return `
+    <div class="pip-board pip-board-member" id="pip-board" aria-label="Board 4 kolom alur kerja ${escapeHtml(role)}">
+      ${MEMBER_PIPELINE_COLUMNS.map(col => {
+        const colItems = items.filter(i => getMemberColumnForItem(i, role) === col.id);
+        return `
+          <div class="pip-col pip-col-member col-member-${col.id}" data-stage="${col.id}">
+            <div class="pip-col-head">
+              <span class="pip-stage-icon" aria-hidden="true">${col.icon}</span>
+              <span class="pip-stage-label">${escapeHtml(col.label)}</span>
+              <span class="pip-count-badge">${colItems.length}</span>
+            </div>
+            <div class="pip-col-body">
+              ${colItems.length > 0
+                ? colItems.map(i => renderMemberCard(i, col.id, role)).join('')
+                : `<div class="pip-empty">${
+                    col.id === 'todo'
+                      ? 'Belum ada tugas baru masuk dari tahap sebelumnya.'
+                      : col.id === 'revision'
+                        ? 'Tidak ada tugas yang perlu direvisi.'
+                        : col.id === 'waiting_acc'
+                          ? 'Belum ada kiriman yang menunggu ACC.'
+                          : 'Belum ada tugas yang selesai.'
+                  }</div>`}
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderPipelineStats(items, role) {
+  if (role === ROLES.KETUA_TIM) {
+    const urgentCount = items.filter(i => i.submissionUrgency === 'Penting').length;
+    const waitingReviewCount = items.filter(i => Boolean(i.pendingChairmanReviewRole) || getKetuaStageForItem(i) === 'review').length;
+    const readyCount = items.filter(i => getKetuaStageForItem(i) === 'siap').length;
+    const publishedCount = items.filter(i => getKetuaStageForItem(i) === 'published').length;
+
+    return `
+      <div class="pip-stats">
+        <div class="pip-stat-item">
+          <span class="pip-stat-val" style="color:#FDA4AF;">${urgentCount}</span>
+          <span class="pip-stat-label">Kiriman Urgensi PENTING</span>
+        </div>
+        <div class="pip-stat-divider"></div>
+        <div class="pip-stat-item">
+          <span class="pip-stat-val" style="color:var(--color-sand-ink);">${waitingReviewCount}</span>
+          <span class="pip-stat-label">Perlu Pantau / ACC Ketua</span>
+        </div>
+        <div class="pip-stat-divider"></div>
+        <div class="pip-stat-item">
+          <span class="pip-stat-val" style="color:var(--color-lavender-ink);">${readyCount}</span>
+          <span class="pip-stat-label">Siap Tayang</span>
+        </div>
+        <div class="pip-stat-divider"></div>
+        <div class="pip-stat-item">
+          <span class="pip-stat-val" style="color:var(--color-sage-ink);">${publishedCount}</span>
+          <span class="pip-stat-label">Sudah Tayang (Publikasi)</span>
+        </div>
+      </div>
+    `;
+  }
+
+  const todoCount = items.filter(i => getMemberColumnForItem(i, role) === 'todo').length;
+  const waitCount = items.filter(i => getMemberColumnForItem(i, role) === 'waiting_acc').length;
+  const revCount  = items.filter(i => getMemberColumnForItem(i, role) === 'revision').length;
+  const doneCount = items.filter(i => getMemberColumnForItem(i, role) === 'done').length;
 
   return `
     <div class="pip-stats">
       <div class="pip-stat-item">
-        <span class="pip-stat-val">${naskah}</span>
-        <span class="pip-stat-label">Antrean Copywriter</span>
+        <span class="pip-stat-val" style="color:var(--color-sand-ink);">${todoCount}</span>
+        <span class="pip-stat-label">Tugas Baru</span>
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val" style="color:var(--color-sand-ink)">${siapEdit}</span>
-        <span class="pip-stat-label">Siap Edit (Editor)</span>
+        <span class="pip-stat-val" style="color:var(--color-lavender-ink);">${waitCount}</span>
+        <span class="pip-stat-label">Menunggu ACC</span>
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val" style="color:var(--color-lavender-ink)">${review}</span>
-        <span class="pip-stat-label">Menunggu Review</span>
+        <span class="pip-stat-val" style="color:#FDA4AF;">${revCount}</span>
+        <span class="pip-stat-label">Revisi</span>
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val" style="color:var(--color-sage-ink)">${role === ROLES.KETUA_TIM ? publishedOrReady : allFilteredItems.length}</span>
-        <span class="pip-stat-label">${role === ROLES.KETUA_TIM ? 'Siap / Tayang' : 'Total konten platform'}</span>
+        <span class="pip-stat-val" style="color:var(--color-sage-ink);">${doneCount}</span>
+        <span class="pip-stat-label">Selesai</span>
       </div>
     </div>
   `;
@@ -157,16 +374,12 @@ function renderPipelineStats(allFilteredItems, role) {
 export function renderPipeline() {
   const user = getCurrentUser();
   const role = user?.role || ROLES.COPYWRITER;
-  const perms = getRolePermissions(role);
+  const isKetua = role === ROLES.KETUA_TIM;
   const items = applyPlatformFilter(pipelineItems);
-  const visibleStages = getVisibleStagesForRole(role);
-  const visibleCount = items.filter(i => visibleStages.some(s => s.id === i.stage)).length;
 
-  const roleDesc = role === ROLES.COPYWRITER
-    ? 'Board terfokus tahap Copywriter (Ide, Perlu Naskah, Revisi). Tandai "Siap Edit" agar otomatis berpindah ke Editor.'
-    : role === ROLES.EDITOR
-      ? 'Antrean visual khusus status "Siap Edit". Klik "Input Output" untuk menempel tautan hasil edit & kirim ke "Menunggu Review".'
-      : 'Papan penuh 7 tahap alur produksi · Ketua Tim dapat memindahkan tahap atau membuka kartu untuk review & approval';
+  const roleDesc = isKetua
+    ? 'Papan pantau lengkap 8 tahap (Ide hingga Publikasi) · Pantau estafet, sorotan PENTING, Tarik Otomatis (Recall) saat revisi, & ACC Massal per kolom.'
+    : `Papan 4 kolom fokus untuk ${role} (Tugas Baru, Menunggu ACC, Revisi, Selesai) · Tugas hanya muncul setelah divisi sebelumnya mengirim hasil.`;
 
   return `
     <div class="page-heading">
@@ -175,10 +388,10 @@ export function renderPipeline() {
         <h1>Alur Produksi</h1>
         <p>${escapeHtml(roleDesc)}</p>
       </div>
-      ${perms.canCreateContent ? `
-        <button type="button" class="btn-primary" id="btn-pip-new"><span>＋</span> Tambah Item</button>
+      ${isKetua ? `
+        <button type="button" class="btn-primary" id="btn-pip-new"><span>＋</span> Tambah Konten Baru</button>
       ` : `
-        <span class="filter-summary-chip">Board Peran: ${escapeHtml(role)}</span>
+        <span class="filter-summary-chip">Board 4 Kolom · ${escapeHtml(role)}</span>
       `}
     </div>
 
@@ -197,22 +410,24 @@ export function renderPipeline() {
             `).join('')}
           </div>
         </div>
-        <span class="filter-summary-chip">Menampilkan ${visibleCount} konten pada kolom ${escapeHtml(role)}</span>
+        <span class="filter-summary-chip">
+          ${isKetua ? `${items.length} konten lintas 8 tahap` : `Fokus antrean ${role}`}
+        </span>
       </div>
     </div>
 
-    <!-- Pipeline board -->
+    <!-- Pipeline Board -->
     <div class="pip-board-wrapper">
-      <div class="pip-board" id="pip-board" aria-label="Board alur produksi konten">
-        ${visibleStages.map(stage => renderStageColumn(stage, items, role)).join('')}
-      </div>
+      ${isKetua
+        ? `<div class="pip-board pip-board-ketua" id="pip-board" aria-label="Board 8 tahap alur produksi Ketua Tim">${KETUA_PIPELINE_STAGES.map(st => renderKetuaColumn(st, items)).join('')}</div>`
+        : renderMemberBoard(items, role)}
     </div>
 
     <div class="demo-banner" style="margin-top:24px;">
       <span class="demo-banner-icon">✳</span>
       <div class="demo-banner-content">
-        <strong>Alur Produksi Terhubung — Simulasi Lokal</strong>
-        <p>Perpindahan tahap dari Copywriter → "Siap Edit" → "Menunggu Review" → Approval Ketua Tim tersinkron langsung di Kalender & Manajemen Tugas.</p>
+        <strong>Alur Produksi 5 Peran &amp; Media IndexedDB — Simulasi Lokal</strong>
+        <p>File media disimpan di IndexedDB browser (<code>studioflow_media_db</code>), dan seluruh status, estafet, recall revisi, serta ACC sinkron langsung ke Kalender, Notifikasi, dan Aset &amp; File.</p>
       </div>
       <span class="demo-badge">SIMULASI</span>
     </div>
@@ -221,6 +436,7 @@ export function renderPipeline() {
 
 export function attachPipelineEvents(renderApp, showToast) {
   const role = getCurrentUser()?.role || ROLES.COPYWRITER;
+  const isKetua = role === ROLES.KETUA_TIM;
 
   document.querySelectorAll('[data-pip-platform]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -229,22 +445,60 @@ export function attachPipelineEvents(renderApp, showToast) {
     });
   });
 
-  if (role === ROLES.KETUA_TIM) {
-    document.querySelectorAll('.pip-move-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
+  // Per-Column Batch ACC bindings (Khusus Ketua Tim)
+  if (isKetua) {
+    const syncColBatchUi = (stageId) => {
+      const set = getBatchSet(stageId);
+      const approveBtn = document.querySelector(`[data-batch-approve="${stageId}"]`);
+      const allCb = document.querySelector(`[data-batch-all-col="${stageId}"]`);
+      const colCbs = [...document.querySelectorAll(`.pip-batch-checkbox[data-batch-col="${stageId}"]`)];
+
+      if (approveBtn) {
+        approveBtn.textContent = `✓ ACC Terpilih (${set.size})`;
+        approveBtn.disabled = set.size === 0;
+      }
+      if (allCb) {
+        allCb.checked = colCbs.length > 0 && set.size === colCbs.length;
+      }
+    };
+
+    document.querySelectorAll('.pip-batch-checkbox').forEach(cb => {
+      cb.addEventListener('change', (e) => {
         e.stopPropagation();
-        const pipId = btn.dataset.pipId;
-        const dir = btn.dataset.pipDir;
-        const item = pipelineItems.find(i => i.id === pipId);
-        if (!item) return;
+        const col = cb.dataset.batchCol;
+        const id = cb.dataset.batchId;
+        const set = getBatchSet(col);
+        if (cb.checked) set.add(id);
+        else set.delete(id);
+        syncColBatchUi(col);
+      });
+    });
 
-        const newStage = dir === 'next' ? nextStage(item.stage) : prevStage(item.stage);
-        if (!newStage) return;
+    document.querySelectorAll('.pip-batch-select-all').forEach(allCb => {
+      allCb.addEventListener('change', () => {
+        const col = allCb.dataset.batchAllCol;
+        const set = getBatchSet(col);
+        const colCbs = document.querySelectorAll(`.pip-batch-checkbox[data-batch-col="${col}"]`);
+        set.clear();
+        colCbs.forEach(cb => {
+          cb.checked = allCb.checked;
+          if (allCb.checked) set.add(cb.dataset.batchId);
+        });
+        syncColBatchUi(col);
+      });
+    });
 
-        const oldLabel = stageOf(item.stage)?.label;
-        const newLabel = stageOf(newStage)?.label;
-        movePipelineStageByRole(pipId, newStage);
-        showToast(`"${item.title}" dipindahkan: ${oldLabel} → ${newLabel}`);
+    document.querySelectorAll('[data-batch-approve]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const col = btn.dataset.batchApprove;
+        const set = getBatchSet(col);
+        const ids = [...set];
+        if (ids.length === 0) return;
+
+        const count = ketuaBatchApproveColumn(ids, col);
+        set.clear();
+        const stageLabel = KETUA_PIPELINE_STAGES.find(s => s.id === col)?.label || col;
+        showToast(`${count} konten di kolom "${stageLabel}" berhasil di-ACC massal dan diteruskan ke tahap berikutnya!`);
         renderApp();
       });
     });
@@ -252,7 +506,9 @@ export function attachPipelineEvents(renderApp, showToast) {
 
   document.querySelectorAll('.pip-open-btn').forEach(btn => {
     btn.addEventListener('click', () => {
-      openContentWorkflowModal(btn.dataset.wfId, renderApp, showToast);
+      openContentWorkflowModal(btn.dataset.wfId, renderApp, showToast, {
+        focusStage: btn.dataset.wfStage || '',
+      });
     });
   });
 

@@ -1,7 +1,7 @@
 import {
   getCurrentUser,
   navigationItems,
-  notificationsData,
+  getNotificationsForRole,
   taskItems,
   canAccessRoute,
   isCopywriterQueueItem,
@@ -25,7 +25,7 @@ export function renderSidebar(currentRoute, isCollapsed = false) {
   const userName = user?.name || 'Pengguna';
   const userAvatar = user?.avatar || 'SF';
 
-  const unreadCount = notificationsData.filter(n => !n.read).length;
+  const unreadCount = getNotificationsForRole(role).filter(n => !n.read).length;
   const unreadChatCount = getUnreadChatCount(user?.email);
 
   let pendingTasksCount = 0;

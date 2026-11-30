@@ -4,6 +4,7 @@
 
 import {
   notificationsData,
+  getNotificationsForRole,
   getCurrentUser,
   canAccessRoute,
   saveWorkspaceState,
@@ -11,15 +12,15 @@ import {
 import { escapeHtml } from '../utils/helpers.js';
 
 const TYPE_STYLES = {
-  deadline: { bg: 'ntf-deadline', label: 'Deadline' },
-  revision: { bg: 'ntf-revision', label: 'Revisi' },
+  deadline: { bg: 'ntf-deadline', label: 'Urgensi / Deadline' },
+  revision: { bg: 'ntf-revision', label: 'Revisi / Recall' },
   task:     { bg: 'ntf-task',     label: 'Tugas' },
   publish:  { bg: 'ntf-publish',  label: 'Publikasi' },
   approval: { bg: 'ntf-approval', label: 'Persetujuan' },
 };
 
-function unreadCount() {
-  return notificationsData.filter(n => !n.read).length;
+function unreadCount(items) {
+  return items.filter(n => !n.read).length;
 }
 
 function renderNotifItem(notif, role) {
@@ -53,15 +54,16 @@ function renderNotifItem(notif, role) {
 
 export function renderNotifications() {
   const role = getCurrentUser()?.role || 'Copywriter';
-  const unread = unreadCount();
-  const total  = notificationsData.length;
+  const roleNotifs = getNotificationsForRole(role);
+  const unread = unreadCount(roleNotifs);
+  const total  = roleNotifs.length;
 
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / NOTIFIKASI</div>
+        <div class="eyebrow">WORKSPACE / NOTIFIKASI (${escapeHtml(role.toUpperCase())})</div>
         <h1>Notifikasi</h1>
-        <p>${unread > 0 ? `${unread} belum dibaca` : 'Semua sudah dibaca'} · ${total} total · Update alur kerja lokal</p>
+        <p>${unread > 0 ? `${unread} belum dibaca` : 'Semua sudah dibaca'} · ${total} total · Update alur kerja, ACC &amp; Recall lokal</p>
       </div>
       <div style="display:flex;gap:10px;">
         ${unread > 0 ? `<button type="button" class="btn-secondary" id="btn-read-all">Tandai semua dibaca</button>` : ''}
@@ -81,21 +83,21 @@ export function renderNotifications() {
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val">${notificationsData.filter(n => n.type === 'deadline').length}</span>
-        <span class="pip-stat-label">Deadline</span>
+        <span class="pip-stat-val">${roleNotifs.filter(n => n.type === 'deadline').length}</span>
+        <span class="pip-stat-label">Urgensi / Deadline</span>
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val">${notificationsData.filter(n => n.type === 'revision').length}</span>
-        <span class="pip-stat-label">Revisi</span>
+        <span class="pip-stat-val">${roleNotifs.filter(n => n.type === 'revision').length}</span>
+        <span class="pip-stat-label">Revisi / Recall</span>
       </div>
     </div>
 
     <!-- Notification List -->
     <div class="panel" style="margin-bottom:20px;padding:0;">
-      ${notificationsData.length > 0
-        ? `<div class="notif-list" id="notif-list">${notificationsData.map(n => renderNotifItem(n, role)).join('')}</div>`
-        : '<div class="cal-empty-state" style="padding:48px;">Tidak ada notifikasi saat ini.</div>'
+      ${roleNotifs.length > 0
+        ? `<div class="notif-list" id="notif-list">${roleNotifs.map(n => renderNotifItem(n, role)).join('')}</div>`
+        : '<div class="cal-empty-state" style="padding:48px;">Tidak ada notifikasi untuk peran ini saat ini.</div>'
       }
     </div>
 

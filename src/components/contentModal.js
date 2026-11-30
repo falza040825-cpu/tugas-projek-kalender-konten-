@@ -9,14 +9,15 @@
 import {
   ROLES,
   TEAM_ROLE_DEFS,
+  URGENCY_LEVELS,
   STATUS_TO_META,
   WORKFLOW_STATUSES,
   usersData,
   contentItems,
   calendarItems,
   getCurrentUser,
-  isCopywriterQueueItem,
-  isEditorQueueItem,
+  getRoleKeyForRole,
+  getKetuaStageForItem,
   getAllPlatforms,
   addCustomPlatform,
   getAllCategories,
@@ -30,11 +31,19 @@ import {
   approveScheduleProposal,
   rejectScheduleProposal,
   updateCopywriterWork,
-  submitEditorWork,
-  submitDivisionWork,
-  reviewByKetuaTim,
+  submitRoleWorkFlexible,
+  ketuaApproveStage,
+  ketuaReviseStage,
+  publishContentWithLiveLink,
   updateContentByKetua,
 } from '../data/mockData.js';
+import {
+  saveMediaFile,
+  getMediaObjectUrl,
+  downloadMediaBlob,
+  classifyMediaCategory,
+  formatFileSize,
+} from '../utils/mediaDb.js';
 import {
   escapeHtml,
   isValidHttpUrl,
@@ -643,22 +652,28 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '2026-10
 
 function renderDeliverableCell(def, slot, item) {
   const val = String(slot?.deliverable || '').trim();
-  if (!val) return `<span class="cal-dash">—</span>`;
+  const hasMedia = Boolean(slot?.mediaId && slot?.mediaName);
+  const linkVal = String(slot?.linkUrl || '').trim();
+
+  if (!val && !hasMedia && !linkVal) return `<span class="cal-dash">—</span>`;
 
   if (def.key === 'copywriter') {
     const preview = val.length > 140 ? `${val.slice(0, 140)}…` : val;
     return `<div class="cal-deliv-script">${escapeHtml(preview)}</div>`;
   }
 
-  if (isValidHttpUrl(val)) {
-    return `
-      <a href="${escapeHtml(val)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">
-        ${escapeHtml(def.deliverableLabel)} ↗
-      </a>
-    `;
+  const parts = [];
+  if (hasMedia) {
+    parts.push(`<div class="cal-deliv-media-chip">📎 ${escapeHtml(slot.mediaName)} <small>(${escapeHtml(slot.mediaCategory || 'Media')})</small></div>`);
+  }
+  const href = isValidHttpUrl(linkVal) ? linkVal : (isValidHttpUrl(val) ? val : '');
+  if (href) {
+    parts.push(`<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">${escapeHtml(def.deliverableLabel)} ↗</a>`);
+  } else if (!hasMedia && val) {
+    parts.push(`<span class="cal-deliv-text">${escapeHtml(val)}</span>`);
   }
 
-  return `<span class="cal-deliv-text">${escapeHtml(val)}</span>`;
+  return parts.join('') || `<span class="cal-dash">—</span>`;
 }
 
 export function openDateScheduleModal(dateStr, renderApp, showToast) {
@@ -940,208 +955,291 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 3. Modal Ruang Kerja Konten Adaptif Berdasarkan 5 Peran
+// 3. Modal Ruang Kerja & Review 5 Peran (Estafet Fleksibel, IndexedDB, CapCut, Recall, Publikasi)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function openContentWorkflowModal(itemId, renderApp, showToast) {
+function hydrateInlineMediaPreviews(containerEl) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll('[data-preview-media-id]').forEach(async (el) => {
+    const mediaId = el.dataset.previewMediaId;
+    const category = el.dataset.previewCategory || 'Video';
+    const name = el.dataset.previewName || 'Media';
+    if (!mediaId) return;
+
+    const url = await getMediaObjectUrl(mediaId);
+    if (!url) {
+      el.innerHTML = `<div class="wf-muted-hint">📎 ${escapeHtml(name)} (file tersimpan di sesi IndexedDB)</div>`;
+      return;
+    }
+
+    if (category === 'Audio / Backsound') {
+      el.innerHTML = `
+        <div class="wf-media-player-card">
+          <div class="wf-media-player-title">🎵 ${escapeHtml(name)}</div>
+          <audio controls src="${url}" style="width:100%;height:34px;"></audio>
+        </div>
+      `;
+    } else if (category === 'Gambar / Desain') {
+      el.innerHTML = `
+        <div class="wf-media-player-card">
+          <div class="wf-media-player-title">🖼 ${escapeHtml(name)}</div>
+          <img src="${url}" alt="${escapeHtml(name)}" class="wf-media-img-preview" />
+        </div>
+      `;
+    } else {
+      el.innerHTML = `
+        <div class="wf-media-player-card">
+          <div class="wf-media-player-title">🎬 ${escapeHtml(name)}</div>
+          <video controls playsinline src="${url}" class="wf-media-video-preview"></video>
+        </div>
+      `;
+    }
+  });
+}
+
+function renderLocalFilePreviewHtml(file) {
+  if (!file || typeof URL === 'undefined' || !URL.createObjectURL) return '';
+  const url = URL.createObjectURL(file);
+  const cat = classifyMediaCategory(file);
+  if (cat === 'Audio / Backsound') {
+    return `<audio controls src="${url}" style="width:100%;height:34px;margin-top:8px;"></audio>`;
+  }
+  if (cat === 'Gambar / Desain') {
+    return `<img src="${url}" alt="${escapeHtml(file.name)}" class="wf-media-img-preview" style="margin-top:8px;" />`;
+  }
+  return `<video controls playsinline src="${url}" class="wf-media-video-preview" style="margin-top:8px;"></video>`;
+}
+
+export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}) {
   const modalContainer = document.querySelector('#modal-container');
   const item = contentItems.find(c => c.id === itemId);
   const user = getCurrentUser();
   if (!modalContainer || !item || !user) return;
 
   const role = user.role;
+  const isKetua = role === ROLES.KETUA_TIM;
+  const roleKey = getRoleKeyForRole(role);
   const statusMeta = STATUS_TO_META[item.status] || STATUS_TO_META['Ide'];
   const statusClass = item.isOverdue ? 'st-late' : statusMeta.statusClass;
   const platClass = normalizePlatformClass(item.platform);
   const hasRawDrive = isValidHttpUrl(item.rawFootageUrl);
   const hasInspUrl = isValidHttpUrl(item.inspirationUrl);
-  const hasOutputUrl = isValidHttpUrl(item.outputUrl);
+  const hasLiveUrl = isValidHttpUrl(item.livePostUrl);
 
   let bodyHtml = '';
+  let selectedUploadFile = null;
 
-  if (role === ROLES.COPYWRITER) {
-    const canSubmitEdit = isCopywriterQueueItem(item);
+  if (!isKetua && roleKey) {
+    const slot = item.assignedTeam?.[roleKey] || {};
+    const curIdx = TEAM_ROLE_DEFS.findIndex(d => d.key === roleKey);
+    const downstreamDefs = TEAM_ROLE_DEFS.slice(curIdx + 1).filter(d => item.assignedTeam?.[d.key]?.enabled);
+    const isRevision = slot.status === 'revision';
+    const talentSlot = item.assignedTeam?.talent || {};
+    const hasTalentMedia = Boolean(talentSlot.mediaId);
+
+    const existingDestVal = slot.targetMode === 'direct' && slot.directTargetKey
+      ? `direct:${slot.directTargetKey}`
+      : 'ketua';
+    const currentUrgency = slot.urgency || 'Biasa';
+
     bodyHtml = `
+      ${isRevision && slot.revisionNote ? `
+        <div class="wf-revision-banner">
+          <div class="wf-section-label" style="color:#FECACA;">🔄 REVISI DARI KETUA TIM — WAJIB DIPERBAIKI</div>
+          <p class="wf-revision-banner-text">${escapeHtml(slot.revisionNote)}</p>
+        </div>
+      ` : ''}
+
       <div class="wf-brief-box">
-        <div class="wf-section-label">ARAHAN & REFERENSI KONTEN</div>
-        <p class="wf-brief-note">${item.notes ? escapeHtml(item.notes) : 'Belum ada catatan tambahan dari Ketua Tim.'}</p>
+        <div class="wf-section-label">ARAHAN BRIEF &amp; REFERENSI KONTEN</div>
+        <p class="wf-brief-note">${item.notes ? escapeHtml(item.notes) : 'Ikuti brief & standar kreatif Yayasan Motivator Qur\'an.'}</p>
         ${hasInspUrl ? `
           <div class="wf-link-inline">
             <span>🔗 Referensi Inspirasi:</span>
             <a href="${escapeHtml(item.inspirationUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">Buka Referensi ↗</a>
           </div>
         ` : ''}
-        ${hasRawDrive ? `
-          <div class="wf-link-inline" style="margin-top:4px;">
-            <span>📁 Raw Footage tersedia:</span>
-            <a href="${escapeHtml(item.rawFootageUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">Buka Google Drive (Demo) ↗</a>
-          </div>
-        ` : ''}
       </div>
 
-      <form id="wf-copywriter-form" novalidate class="wf-form-stack">
-        <div>
-          <label class="form-label" for="wf-script">Script / Naskah Konten *</label>
-          <textarea id="wf-script" class="form-control form-textarea" rows="4" placeholder="Tulis hook, isi utama, dan CTA naskah di sini...">${escapeHtml(item.script || '')}</textarea>
+      ${roleKey !== 'copywriter' ? `
+        <div class="wf-resource-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+            <div class="wf-section-label" style="margin-bottom:0;">NASKAH &amp; CAPTION COPYWRITER</div>
+            <button type="button" id="btn-copy-script" class="btn-secondary" style="padding:4px 10px;font-size:10px;height:auto;">Salin Teks</button>
+          </div>
+          <div class="wf-readonly-text">
+            <strong>Script:</strong>
+            <p>${item.script ? escapeHtml(item.script) : '<em>Belum ada naskah tertulis.</em>'}</p>
+            <strong>Caption:</strong>
+            <p>${item.caption ? escapeHtml(item.caption) : '<em>Belum ada caption tertulis.</em>'}</p>
+          </div>
+        </div>
+      ` : ''}
+
+      ${roleKey === 'editor' ? `
+        <div class="wf-resource-card wf-capcut-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+            <div>
+              <div class="wf-section-label" style="margin-bottom:2px;color:#FDE68A;">MEJA KERJA EDITOR · BAHAN MENTAH &amp; CAPCUT</div>
+              <small style="font-size:11px;color:rgba(255,255,255,0.68);">1 klik untuk unduh raw footage, salin script/brief ke clipboard, &amp; buka CapCut.</small>
+            </div>
+            <button type="button" id="btn-prep-capcut" class="btn-capcut">
+              🎬 Siapkan &amp; Edit di CapCut
+            </button>
+          </div>
+
+          ${hasTalentMedia ? `
+            <div
+              class="wf-preview-slot"
+              data-preview-media-id="${escapeHtml(talentSlot.mediaId)}"
+              data-preview-category="${escapeHtml(talentSlot.mediaCategory || 'Video')}"
+              data-preview-name="${escapeHtml(talentSlot.mediaName || 'Video Mentah Talent')}"
+            >
+              <div class="wf-muted-hint">Memuat pratinjau video mentah dari IndexedDB...</div>
+            </div>
+          ` : ''}
+
+          ${hasRawDrive || isValidHttpUrl(talentSlot.linkUrl) ? `
+            <div class="wf-link-box" style="margin-top:8px;">
+              <div class="wf-link-url">${escapeHtml(talentSlot.linkUrl || item.rawFootageUrl)}</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+                <a href="${escapeHtml(talentSlot.linkUrl || item.rawFootageUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary wf-link-btn">
+                  Buka Raw Footage ↗
+                </a>
+                <button type="button" id="btn-copy-raw" class="btn-secondary wf-link-btn">Salin Link</button>
+              </div>
+            </div>
+          ` : (!hasTalentMedia ? `<div class="wf-muted-hint">Belum ada video mentah dari Talent.</div>` : '')}
+        </div>
+      ` : ''}
+
+      <form id="wf-member-submit-form" novalidate class="wf-form-stack">
+        ${roleKey === 'copywriter' ? `
+          <div>
+            <label class="form-label" for="wf-script">Script / Naskah Konten *</label>
+            <textarea id="wf-script" class="form-control form-textarea" rows="4" placeholder="Tulis hook, isi utama, dan CTA naskah di sini...">${escapeHtml(item.script || '')}</textarea>
+          </div>
+          <div>
+            <label class="form-label" for="wf-caption">Caption Publikasi *</label>
+            <textarea id="wf-caption" class="form-control form-textarea" rows="3" placeholder="Tulis caption lengkap beserta tagar yang relevan...">${escapeHtml(item.caption || '')}</textarea>
+          </div>
+        ` : `
+          <!-- 2 Kolom Pengumpulan Media: Unggah File (IndexedDB) + Tempel Tautan -->
+          <div class="wf-dual-media-grid">
+            <div class="wf-media-col">
+              <label class="form-label" for="wf-media-file">1. Unggah File Media (IndexedDB)</label>
+              <label class="wf-dropzone" for="wf-media-file">
+                <input
+                  id="wf-media-file"
+                  type="file"
+                  accept="video/*,image/*,audio/*,.mp4,.mov,.jpg,.jpeg,.png,.webp,.mp3,.wav"
+                  class="wf-file-hidden"
+                />
+                <span class="wf-dropzone-ic" aria-hidden="true">⬆️</span>
+                <strong>Pilih Video / Desain / Audio</strong>
+                <small>.mp4, .jpg, .png, .mp3 · Kapasitas besar (IndexedDB)</small>
+              </label>
+              <div id="wf-selected-file-preview" class="wf-selected-file-preview">
+                ${slot.mediaId ? `
+                  <div
+                    class="wf-preview-slot"
+                    data-preview-media-id="${escapeHtml(slot.mediaId)}"
+                    data-preview-category="${escapeHtml(slot.mediaCategory || 'Video')}"
+                    data-preview-name="${escapeHtml(slot.mediaName || 'File Tersimpan')}"
+                  >
+                    <div class="wf-muted-hint">Memuat pratinjau ${escapeHtml(slot.mediaName)}...</div>
+                  </div>
+                ` : `<div class="wf-muted-hint" style="margin-top:6px;">Belum ada file lokal dipilih.</div>`}
+              </div>
+            </div>
+
+            <div class="wf-media-col">
+              <label class="form-label" for="wf-media-link">2. Tempel Tautan / Link (Opsional)</label>
+              <input
+                id="wf-media-link"
+                type="url"
+                class="form-control"
+                value="${escapeHtml(slot.linkUrl || (roleKey === 'talent' ? item.rawFootageUrl : item.outputUrl) || '')}"
+                placeholder="https://drive.google.com/... / Canva / Frame.io"
+              />
+              <small class="wf-col-hint">
+                Anda dapat mengunggah file langsung, menempel tautan Google Drive/Canva, atau mengisi keduanya sekaligus.
+              </small>
+            </div>
+          </div>
+        `}
+
+        <!-- Dropdown Tujuan Kirim (Estafet Bebas) & Tingkat Urgensi -->
+        <div class="wf-dispatch-box">
+          <div class="form-grid-2">
+            <div>
+              <label class="form-label" for="wf-target-dest">Tujuan Kirim (Estafet)</label>
+              <select id="wf-target-dest" class="form-control">
+                <option value="ketua" ${existingDestVal === 'ketua' ? 'selected' : ''}>
+                  Ketua Tim (Cek Dulu / Wajib ACC)
+                </option>
+                ${downstreamDefs.map(d => {
+                  const personName = item.assignedTeam[d.key]?.assignee || d.label;
+                  const val = `direct:${d.key}`;
+                  return `
+                    <option value="${val}" ${existingDestVal === val ? 'selected' : ''}>
+                      Langsung Kirim ke ${escapeHtml(d.label)} (${escapeHtml(personName)})
+                    </option>
+                  `;
+                }).join('')}
+              </select>
+            </div>
+
+            <div>
+              <span class="form-label">Tingkat Urgensi Cek Ketua</span>
+              <div class="wf-urgency-pills" role="radiogroup" aria-label="Tingkat urgensi pengecekan">
+                ${URGENCY_LEVELS.map(lvl => `
+                  <label class="wf-urgency-option ${lvl === currentUrgency ? 'is-selected' : ''} urg-${lvl.toLowerCase()}">
+                    <input type="radio" name="wf-urgency" value="${lvl}" ${lvl === currentUrgency ? 'checked' : ''} />
+                    <span>${lvl === 'Penting' ? '🚨 ' : ''}${lvl}</span>
+                  </label>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+          <small class="wf-dispatch-note">
+            ℹ Semua kiriman (termasuk estafet langsung) tetap tampil di papan pantau <strong>Ketua Tim</strong>. Jika Ketua menekan <em>Revisi</em>, tugas otomatis ditarik kembali.
+          </small>
         </div>
 
-        <div>
-          <label class="form-label" for="wf-caption">Caption Publikasi *</label>
-          <textarea id="wf-caption" class="form-control form-textarea" rows="3" placeholder="Tulis caption lengkap beserta tagar yang relevan...">${escapeHtml(item.caption || '')}</textarea>
-        </div>
-
-        <div id="wf-cw-error" class="form-error" role="alert" style="display:none;"></div>
+        <div id="wf-member-error" class="form-error" role="alert" style="display:none;"></div>
 
         <div class="modal-footer wf-footer-between">
           <button type="button" id="close-wf-cancel" class="btn-secondary">Tutup</button>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" id="btn-cw-draft" class="btn-secondary">Simpan Draft</button>
-            ${canSubmitEdit ? `
-              <button type="submit" id="btn-cw-ready" class="btn-primary">
-                ✓ Tandai "Siap Edit"
-              </button>
-            ` : `
-              <span class="filter-summary-chip">Status saat ini: ${escapeHtml(getDisplayWorkflowStage(item))}</span>
-            `}
-          </div>
-        </div>
-      </form>
-    `;
-  } else if (role === ROLES.TALENT) {
-    const existingRaw = item.assignedTeam?.talent?.deliverable || item.rawFootageUrl || '';
-    bodyHtml = `
-      <div class="wf-brief-box">
-        <div class="wf-section-label">ARAHAN & NASKAH UNTUK TALENT</div>
-        <p class="wf-brief-note">${item.notes ? escapeHtml(item.notes) : 'Ikuti naskah dan intonasi yang hangat & jelas.'}</p>
-        ${hasInspUrl ? `<div class="wf-link-inline"><span>🔗 Referensi:</span> <a href="${escapeHtml(item.inspirationUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">Buka Inspirasi ↗</a></div>` : ''}
-      </div>
-
-      <div class="wf-resource-card">
-        <div class="wf-section-label">NASKAH / SCRIPT DARI COPYWRITER</div>
-        <div class="wf-readonly-text">
-          <p>${item.script ? escapeHtml(item.script) : '<em>Menunggu naskah dari Copywriter.</em>'}</p>
-        </div>
-      </div>
-
-      <form id="wf-talent-form" novalidate class="wf-form-stack">
-        <div>
-          <label class="form-label" for="wf-talent-raw">Tautan Video Mentah (Raw Footage Google Drive) *</label>
-          <input id="wf-talent-raw" type="url" class="form-control" value="${escapeHtml(existingRaw)}" placeholder="https://drive.google.com/drive/folders/..." />
-          <div id="wf-talent-error" class="form-error" role="alert" style="display:none;"></div>
-        </div>
-
-        <div class="modal-footer wf-footer-between">
-          <button type="button" id="close-wf-cancel" class="btn-secondary">Tutup</button>
-          <button type="submit" class="btn-primary">✓ Kirim Video Mentah (Selesai)</button>
-        </div>
-      </form>
-    `;
-  } else if (role === ROLES.DESAIN_GRAFIS) {
-    const existingDesign = item.assignedTeam?.desainGrafis?.deliverable || item.outputUrl || '';
-    bodyHtml = `
-      <div class="wf-brief-box">
-        <div class="wf-section-label">BRIEF & NASKAH DESAIN FEED</div>
-        <p class="wf-brief-note">${item.notes ? escapeHtml(item.notes) : 'Buat visual sesuai panduan warna & identitas tim.'}</p>
-        ${hasInspUrl ? `<div class="wf-link-inline"><span>🔗 Referensi:</span> <a href="${escapeHtml(item.inspirationUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">Buka Inspirasi ↗</a></div>` : ''}
-      </div>
-
-      <div class="wf-resource-card">
-        <div class="wf-section-label">TEKS SLIDE & CAPTION</div>
-        <div class="wf-readonly-text">
-          <strong>Script / Isi Slide:</strong>
-          <p>${item.script ? escapeHtml(item.script) : '<em>Belum diisi Copywriter.</em>'}</p>
-          <strong>Caption:</strong>
-          <p>${item.caption ? escapeHtml(item.caption) : '<em>Belum diisi Copywriter.</em>'}</p>
-        </div>
-      </div>
-
-      <form id="wf-design-form" novalidate class="wf-form-stack">
-        <div>
-          <label class="form-label" for="wf-design-url">Tautan Hasil Desain Feed (Canva / Figma / Drive) *</label>
-          <input id="wf-design-url" type="url" class="form-control" value="${escapeHtml(existingDesign)}" placeholder="https://drive.google.com/file/d/..." />
-          <div id="wf-design-error" class="form-error" role="alert" style="display:none;"></div>
-        </div>
-
-        <div class="modal-footer wf-footer-between">
-          <button type="button" id="close-wf-cancel" class="btn-secondary">Tutup</button>
-          <button type="submit" class="btn-primary">✓ Kirim Hasil Desain</button>
-        </div>
-      </form>
-    `;
-  } else if (role === ROLES.EDITOR) {
-    const canSubmitReview = isEditorQueueItem(item);
-    bodyHtml = `
-      <div class="wf-resource-card">
-        <div class="wf-section-label">1. TAUTAN RAW FOOTAGE (GOOGLE DRIVE)</div>
-        ${hasRawDrive ? `
-          <div class="wf-link-box">
-            <div class="wf-link-url">${escapeHtml(item.rawFootageUrl)}</div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
-              <a href="${escapeHtml(item.rawFootageUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary wf-link-btn">
-                Buka Google Drive (Demo) ↗
-              </a>
-              <button type="button" id="btn-copy-raw" class="btn-secondary wf-link-btn">Salin Link</button>
-            </div>
-          </div>
-        ` : `<div class="wf-muted-hint">Belum ada tautan raw footage dari Talent / Ketua Tim.</div>`}
-      </div>
-
-      <div class="wf-resource-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-          <div class="wf-section-label" style="margin-bottom:0;">2. NASKAH & CAPTION DARI COPYWRITER (${escapeHtml(item.assigneeCopywriter || 'Copywriter')})</div>
-          <button type="button" id="btn-copy-script" class="btn-secondary" style="padding:4px 10px;font-size:10px;">Salin Teks</button>
-        </div>
-        <div class="wf-readonly-text">
-          <strong>Script:</strong>
-          <p>${item.script ? escapeHtml(item.script) : '<em>Belum diisi Copywriter.</em>'}</p>
-          <strong>Caption:</strong>
-          <p>${item.caption ? escapeHtml(item.caption) : '<em>Belum diisi Copywriter.</em>'}</p>
-        </div>
-        ${item.notes ? `<div class="wf-note-inline"><strong>Catatan:</strong> ${escapeHtml(item.notes)}</div>` : ''}
-      </div>
-
-      <form id="wf-editor-form" novalidate class="wf-form-stack">
-        <div>
-          <label class="form-label" for="wf-output-url">3. Tautan Hasil Editan (Output URL) *</label>
-          <input
-            id="wf-output-url"
-            type="url"
-            class="form-control"
-            value="${escapeHtml(item.outputUrl || '')}"
-            placeholder="Tempel link Google Drive / Frame.io / YouTube Unlisted hasil edit..."
-            ${canSubmitReview ? '' : 'readonly'}
-          />
-          <div id="wf-output-error" class="form-error" role="alert" style="display:none;"></div>
-        </div>
-
-        <div class="modal-footer wf-footer-between">
-          <button type="button" id="close-wf-cancel" class="btn-secondary">Tutup</button>
-          ${canSubmitReview ? `
-            <button type="submit" id="btn-ed-submit" class="btn-primary">
-              ✓ Kirim ke "Menunggu Review"
+            ${roleKey === 'copywriter' ? `<button type="button" id="btn-cw-draft" class="btn-secondary">Simpan Draft</button>` : ''}
+            <button type="submit" id="btn-member-send" class="btn-primary">
+              ${isRevision ? '🔄 Kirim Perbaikan →' : '✓ Kirim Hasil Kerja →'}
             </button>
-          ` : `
-            <span class="filter-summary-chip">Hanya item "Siap Edit" yang dapat dikirim</span>
-          `}
+          </div>
         </div>
       </form>
     `;
   } else {
-    // KETUA TIM (Super Admin)
-    const allCw = getMembersByRole(ROLES.COPYWRITER);
-    const allEd = getMembersByRole(ROLES.EDITOR);
-    const activeAll = usersData.filter(u => u.status === 'Aktif');
-    const cwList = allCw.length > 0 ? allCw : activeAll;
-    const edList = allEd.length > 0 ? allEd : activeAll;
-    const isReviewPending = item.status === 'Menunggu Review';
-    const isAccPending = item.status === 'Menunggu ACC Ketua';
+    // ── KETUA TIM (Super Admin — Review Lengkap, ACC Tanpa Catatan, Revisi Wajib Catatan + Recall, Publikasi Live Link) ──
+    const activeStage = opts.focusStage || item.pendingChairmanReviewRole || getKetuaStageForItem(item);
+    const activeRoleDefs = TEAM_ROLE_DEFS.filter(d => item.assignedTeam?.[d.key]?.enabled);
+    const isAccProposal = item.status === 'Menunggu ACC Ketua';
+    const isSiapTayang = activeStage === 'siap' || item.status === 'Siap Tayang';
+    const isPublished = activeStage === 'published' || item.status === 'Dipublikasikan';
+    const canReviewStage = ['copywriter', 'talent', 'editor', 'desainGrafis', 'review'].includes(activeStage) && !isAccProposal && !isSiapTayang && !isPublished;
+
+    const reviewingDef = TEAM_ROLE_DEFS.find(d => d.key === activeStage);
+    const reviewingSlot = reviewingDef ? item.assignedTeam?.[activeStage] : null;
+    const isDirectEstafet = Boolean(reviewingSlot && reviewingSlot.targetMode === 'direct' && reviewingSlot.directTargetKey);
+    const directNextDef = isDirectEstafet ? TEAM_ROLE_DEFS.find(d => d.key === reviewingSlot.directTargetKey) : null;
 
     bodyHtml = `
-      ${isAccPending ? `
+      ${isAccProposal ? `
         <div class="wf-approval-banner">
           <div class="wf-section-label" style="color:var(--color-gold-ink);">PENGAJUAN JADWAL BARU (MENUNGGU ACC KETUA)</div>
           <p style="font-size:12px;color:var(--color-ink-secondary);margin:4px 0 10px;">
-            Setujui pengajuan jadwal ini agar otomatis masuk ke antrean tim produksi, atau minta revisi ide.
+            Setujui pengajuan jadwal ini agar otomatis masuk ke antrean Tugas Baru divisi pertama.
           </p>
           <div class="wf-approval-actions">
             <button type="button" class="btn-primary" id="btn-wf-acc-approve">✓ ACC Jadwal</button>
@@ -1150,135 +1248,205 @@ export function openContentWorkflowModal(itemId, renderApp, showToast) {
         </div>
       ` : ''}
 
-      ${isReviewPending ? `
-        <div class="wf-approval-banner">
-          <div class="wf-section-label" style="color:var(--color-red-dark);">PERSETUJUAN AKHIR KETUA TIM (MENUNGGU REVIEW)</div>
+      ${isSiapTayang ? `
+        <div class="wf-approval-banner wf-publish-banner">
+          <div class="wf-section-label" style="color:#6EE7B7;">TAHAP AKHIR · SIAP TAYANG → PUBLIKASI</div>
           <p style="font-size:12px;color:var(--color-ink-secondary);margin:4px 0 10px;">
-            Periksa tautan hasil akhir dan naskah lalu pilih keputusan:
+            Tempel tautan postingan yang sudah tayang (opsional) lalu klik tombol di bawah untuk memindahkan ke kolom <strong>Publikasi (Sudah Tayang)</strong>.
           </p>
-          ${hasOutputUrl ? `
-            <div class="wf-link-box" style="margin-bottom:10px;background:var(--color-surface);">
-              <span class="filter-label">OUTPUT HASIL PRODUKSI</span>
-              <div class="wf-link-url">${escapeHtml(item.outputUrl)}</div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
-                <a href="${escapeHtml(item.outputUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary wf-link-btn">Buka Tautan Output ↗</a>
-                <button type="button" id="btn-copy-output" class="btn-secondary wf-link-btn">Salin Link Output</button>
-              </div>
-            </div>
-          ` : `<div class="wf-muted-hint" style="margin-bottom:10px;">Belum ada output URL.</div>`}
-
           <div style="margin-bottom:10px;">
-            <label class="form-label" for="wf-rev-note">Catatan Review / Revisi</label>
-            <input id="wf-rev-note" class="form-control" placeholder="Contoh: Opening sudah bagus, atau perbaiki subtitle menit 0:12" />
+            <label class="form-label" for="wk-live-post-url">Link Postingan Live</label>
+            <input id="wk-live-post-url" type="url" class="form-control" value="${escapeHtml(item.livePostUrl || '')}" placeholder="https://www.instagram.com/reel/... / TikTok / YouTube" />
+            <div id="wk-live-url-error" class="form-error" role="alert" style="display:none;"></div>
+          </div>
+          <button type="button" class="btn-primary" id="btn-mark-published">
+            📡 Tandai Sudah Tayang (Publikasi)
+          </button>
+        </div>
+      ` : ''}
+
+      ${isPublished ? `
+        <div class="wf-published-banner">
+          <div>
+            <strong>📡 Konten Sudah Tayang (Publikasi)</strong>
+            <small>Seluruh tahapan produksi tuntas dan tercatat di Kalender serta Aset &amp; File.</small>
+          </div>
+          ${hasLiveUrl ? `<a href="${escapeHtml(item.livePostUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="height:34px;font-size:11.5px;">Lihat Postingan Live ↗</a>` : ''}
+        </div>
+      ` : ''}
+
+      ${canReviewStage ? `
+        <div class="wf-approval-banner ${item.submissionUrgency === 'Penting' ? 'is-urgent-banner' : ''}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div class="wf-section-label" style="margin-bottom:0;color:#FDE68A;">
+              KEPUTUSAN KETUA TIM · ${escapeHtml(activeStage === 'review' ? 'REVIEW AKHIR' : `TAHAP ${reviewingDef?.label?.toUpperCase() || ''}`)}
+            </div>
+            ${item.submissionUrgency === 'Penting' ? `<span class="pip-urgency-badge is-penting">🚨 URGENSI PENTING</span>` : ''}
           </div>
 
+          ${isDirectEstafet ? `
+            <p class="wf-recall-hint">
+              ⚡ Kiriman ini diteruskan estafet langsung ke <strong>${escapeHtml(directNextDef?.label || 'tahap berikutnya')}</strong>.
+              Klik <strong>Revisi</strong> jika ingin <strong>menarik otomatis (Recall)</strong> tugas dari antrean ${escapeHtml(directNextDef?.label || 'berikutnya')}.
+            </p>
+          ` : `
+            <p style="font-size:12px;color:rgba(255,255,255,0.78);margin:6px 0 10px;">
+              Klik <strong>ACC &amp; Lanjutkan</strong> untuk langsung menyetujui tanpa catatan, atau klik <strong>Revisi</strong> untuk mengisi catatan perbaikan.
+            </p>
+          `}
+
           <div class="wf-approval-actions">
-            <button type="button" class="btn-primary" id="btn-approve-ready">✓ Setujui → Siap Tayang</button>
-            <button type="button" class="btn-gold" id="btn-approve-publish">📡 Setujui & Publikasikan</button>
-            <button type="button" class="btn-secondary" id="btn-rev-editor">🔄 Revisi ke Editor</button>
-            <button type="button" class="btn-secondary" id="btn-rev-cw">🔄 Revisi Naskah (Copywriter)</button>
+            <button type="button" class="btn-primary" id="btn-ketua-acc-next">
+              ✓ ACC &amp; Lanjutkan
+            </button>
+            <button type="button" class="btn-delete-soft" id="btn-ketua-toggle-revise">
+              🔄 Revisi
+            </button>
+          </div>
+
+          <!-- Kolom Catatan Perbaikan Ketua Tim HANYA muncul saat tombol Revisi diklik -->
+          <div id="ketua-revise-box" class="wf-ketua-revise-box" style="display:none;">
+            <label class="form-label" for="wf-ketua-rev-note">Catatan Perbaikan Ketua Tim *</label>
+            <textarea
+              id="wf-ketua-rev-note"
+              class="form-control form-textarea"
+              rows="2"
+              placeholder="Jelaskan secara singkat bagian mana yang perlu diperbaiki..."
+            ></textarea>
+            <div id="wf-ketua-rev-error" class="form-error" role="alert" style="display:none;"></div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px;">
+              <button type="button" class="btn-secondary" id="btn-ketua-cancel-revise" style="height:32px;font-size:11px;">Batal</button>
+              <button type="button" class="btn-delete-soft" id="btn-ketua-confirm-revise" style="height:32px;font-size:11.5px;">
+                🔄 Kirim Revisi${isDirectEstafet ? ' &amp; Tarik Otomatis (Recall)' : ''}
+              </button>
+            </div>
           </div>
         </div>
       ` : ''}
 
+      <!-- Ringkasan Seluruh Hasil Kerja Tiap Divisi (Script, Video, Desain + Pratinjau IndexedDB) -->
       <div class="wf-resource-card">
-        <div class="wf-section-label">RINGKASAN NASKAH & TAUTAN</div>
-        <div class="wf-readonly-text">
-          <strong>Script:</strong>
-          <p>${item.script ? escapeHtml(item.script) : '<em>Belum ada naskah.</em>'}</p>
-          <strong>Caption:</strong>
-          <p>${item.caption ? escapeHtml(item.caption) : '<em>Belum ada caption.</em>'}</p>
-          <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;">
-            <span>Inspirasi: ${hasInspUrl ? `<a href="${escapeHtml(item.inspirationUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">Buka Referensi ↗</a>` : '<em>—</em>'}</span>
-            <span>Raw Footage: ${hasRawDrive ? `<a href="${escapeHtml(item.rawFootageUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">Buka Drive ↗</a>` : '<em>—</em>'}</span>
-            <span>Output: ${hasOutputUrl ? `<a href="${escapeHtml(item.outputUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">Buka Output ↗</a>` : '<em>—</em>'}</span>
-          </div>
+        <div class="wf-section-label">HASIL KERJA TERKUMPUL PER DIVISI</div>
+        <div class="wf-division-review-list">
+          ${activeRoleDefs.map(def => {
+            const sl = item.assignedTeam[def.key];
+            const isDone = Boolean(sl?.done);
+            const hasLink = isValidHttpUrl(sl?.linkUrl);
+            const hasMedia = Boolean(sl?.mediaId);
+            return `
+              <div class="wf-div-review-item">
+                <div class="wf-div-review-top">
+                  <div class="cal-prog-role">
+                    <span class="cal-prog-dot" style="background:${def.color};"></span>
+                    <strong>${escapeHtml(def.label)}</strong>
+                    <span class="cal-prog-person">(${escapeHtml(sl?.assignee || def.label)})</span>
+                  </div>
+                  <span class="cal-prog-status ${isDone ? 'is-done' : 'is-pending'}">
+                    ${isDone ? 'Selesai ✓' : sl?.status === 'waiting_acc' ? 'Menunggu ACC' : sl?.status === 'revision' ? 'Revisi' : 'Belum ✕'}
+                  </span>
+                </div>
+
+                ${def.key === 'copywriter' ? `
+                  <div class="wf-readonly-text" style="margin-top:6px;">
+                    <strong>Script:</strong>
+                    <p>${item.script ? escapeHtml(item.script) : '<em>Belum dikirim.</em>'}</p>
+                    <strong>Caption:</strong>
+                    <p>${item.caption ? escapeHtml(item.caption) : '<em>Belum dikirim.</em>'}</p>
+                  </div>
+                ` : `
+                  <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">
+                    ${hasMedia ? `
+                      <div
+                        class="wf-preview-slot"
+                        data-preview-media-id="${escapeHtml(sl.mediaId)}"
+                        data-preview-category="${escapeHtml(sl.mediaCategory || 'Video')}"
+                        data-preview-name="${escapeHtml(sl.mediaName || def.deliverableLabel)}"
+                      >
+                        <div class="wf-muted-hint">Memuat pratinjau ${escapeHtml(sl.mediaName)}...</div>
+                      </div>
+                    ` : ''}
+                    ${hasLink ? `<a href="${escapeHtml(sl.linkUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">🔗 ${escapeHtml(def.deliverableLabel)} (Link) ↗</a>` : ''}
+                    ${!hasMedia && !hasLink && sl?.deliverable && isValidHttpUrl(sl.deliverable)
+                      ? `<a href="${escapeHtml(sl.deliverable)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">🔗 ${escapeHtml(def.deliverableLabel)} ↗</a>`
+                      : (!hasMedia && !hasLink ? `<span class="cal-dash">Belum ada hasil yang dikirim.</span>` : '')}
+                  </div>
+                `}
+              </div>
+            `;
+          }).join('')}
         </div>
       </div>
 
-      <form id="wf-ketua-form" novalidate class="wf-form-stack">
-        <div class="form-grid-2">
-          <div>
-            <label class="form-label" for="wk-title">Judul Konten *</label>
-            <input id="wk-title" class="form-control" value="${escapeHtml(item.title)}" />
+      <!-- Pengaturan Metadata Konten & Hapus -->
+      <details class="wf-meta-details">
+        <summary>Pengaturan Metadata Konten (Judul, Deadline, Prioritas, Brief)</summary>
+        <form id="wf-ketua-form" novalidate class="wf-form-stack" style="margin-top:12px;">
+          <div class="form-grid-2">
+            <div>
+              <label class="form-label" for="wk-title">Judul Konten *</label>
+              <input id="wk-title" class="form-control" value="${escapeHtml(item.title)}" />
+            </div>
+            <div>
+              <label class="form-label" for="wk-status">Status Alur</label>
+              <select id="wk-status" class="form-control">
+                ${WORKFLOW_STATUSES.map(s => `<option value="${escapeHtml(s)}" ${s === item.status ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+              </select>
+            </div>
           </div>
-          <div>
-            <label class="form-label" for="wk-status">Status Alur</label>
-            <select id="wk-status" class="form-control">
-              ${WORKFLOW_STATUSES.map(s => `<option value="${escapeHtml(s)}" ${s === item.status ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
-            </select>
-          </div>
-        </div>
 
-        <div class="form-grid-2">
+          <div class="form-grid-2">
+            <div>
+              <label class="form-label" for="wk-deadline">Deadline Publikasi</label>
+              <input id="wk-deadline" type="date" class="form-control" value="${escapeHtml(item.deadline || item.pubDate)}" />
+            </div>
+            <div>
+              <label class="form-label" for="wk-priority">Prioritas</label>
+              <select id="wk-priority" class="form-control">
+                <option value="Normal" ${item.priority === 'Normal' ? 'selected' : ''}>Normal</option>
+                <option value="Tinggi" ${item.priority === 'Tinggi' ? 'selected' : ''}>Tinggi</option>
+              </select>
+            </div>
+          </div>
+
           <div>
-            <label class="form-label" for="wk-cw">Copywriter</label>
-            <select id="wk-cw" class="form-control">
-              ${cwList.map(m => `<option value="${escapeHtml(m.name)}" ${m.name === item.assigneeCopywriter ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')}
-            </select>
+            <label class="form-label" for="wk-notes">Brief / Arahan Konten</label>
+            <textarea id="wk-notes" class="form-control form-textarea" rows="2">${escapeHtml(item.notes || '')}</textarea>
           </div>
-          <div>
-            <label class="form-label" for="wk-ed">Editor</label>
-            <select id="wk-ed" class="form-control">
-              ${edList.map(m => `<option value="${escapeHtml(m.name)}" ${m.name === item.assigneeEditor ? 'selected' : ''}>${escapeHtml(m.name)}</option>`).join('')}
-            </select>
+
+          <div id="wf-ketua-error" class="form-error" role="alert" style="display:none;"></div>
+
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="submit" class="btn-secondary">Simpan Perubahan Metadata</button>
           </div>
-        </div>
+        </form>
+      </details>
 
-        <div class="form-grid-2">
-          <div>
-            <label class="form-label" for="wk-deadline">Deadline</label>
-            <input id="wk-deadline" type="date" class="form-control" value="${escapeHtml(item.deadline || item.pubDate)}" />
-          </div>
-          <div>
-            <label class="form-label" for="wk-priority">Prioritas</label>
-            <select id="wk-priority" class="form-control">
-              <option value="Normal" ${item.priority === 'Normal' ? 'selected' : ''}>Normal</option>
-              <option value="Tinggi" ${item.priority === 'Tinggi' ? 'selected' : ''}>Tinggi</option>
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label class="form-label" for="wk-raw-url">Tautan Raw Footage (Google Drive)</label>
-          <input id="wk-raw-url" type="url" class="form-control" value="${escapeHtml(item.rawFootageUrl || '')}" placeholder="https://drive.google.com/drive/folders/..." />
-        </div>
-
-        <div>
-          <label class="form-label" for="wk-notes">Instruksi / Catatan</label>
-          <textarea id="wk-notes" class="form-control form-textarea" rows="2">${escapeHtml(item.notes || '')}</textarea>
-        </div>
-
-        <div id="wf-ketua-error" class="form-error" role="alert" style="display:none;"></div>
-
-        <div class="modal-footer wf-footer-between">
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" id="close-wf-cancel" class="btn-secondary">Tutup</button>
-            <button type="button" id="btn-wf-delete-content" class="btn-delete-soft">
-              <span aria-hidden="true">🗑</span> Hapus
-            </button>
-          </div>
-          <button type="submit" class="btn-primary">Simpan Pengaturan Konten</button>
-        </div>
-      </form>
+      <div class="modal-footer wf-footer-between" style="margin-top:14px;">
+        <button type="button" id="btn-wf-delete-content" class="btn-delete-soft">
+          <span aria-hidden="true">🗑</span> Hapus Konten
+        </button>
+        <button type="button" id="close-wf-cancel" class="btn-secondary">Tutup</button>
+      </div>
     `;
   }
 
   modalContainer.innerHTML = `
     <div class="modal-backdrop" id="wf-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wf-modal-title">
-      <div class="panel modal-card" style="width:min(620px,100%);">
+      <div class="panel modal-card nc-modal-card" style="width:min(${isKetua ? '720px' : '660px'}, 100%);">
         <button type="button" class="modal-close-btn" id="close-wf-modal" aria-label="Tutup modal">✕</button>
-        <span class="eyebrow">ALUR KERJA · ${escapeHtml(role.toUpperCase())}</span>
+        <span class="eyebrow">ALUR PRODUKSI · ${escapeHtml(role.toUpperCase())}</span>
         <h2 id="wf-modal-title" style="font-size:19px;margin:6px 0 10px;">${escapeHtml(item.title)}</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
           <span class="platform-chip ${platClass}">${escapeHtml(item.platform)}</span>
-          <span class="status-pill ${statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(item.status)}</span>
+          <span class="status-pill ${statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(getDisplayWorkflowStage(item))}</span>
           <span class="filter-summary-chip">${escapeHtml(item.category)} · Tayang ${escapeHtml(item.pubDate)}</span>
         </div>
         ${bodyHtml}
       </div>
     </div>
   `;
+
+  hydrateInlineMediaPreviews(modalContainer);
 
   const onKeyDown = (e) => { if (e.key === 'Escape') closeModal(); };
   const closeModal = () => {
@@ -1293,18 +1461,90 @@ export function openContentWorkflowModal(itemId, renderApp, showToast) {
     if (e.target.id === 'wf-modal-backdrop') closeModal();
   });
 
-  // Copywriter bindings
-  if (role === ROLES.COPYWRITER) {
-    const scriptEl = document.querySelector('#wf-script');
-    const captionEl = document.querySelector('#wf-caption');
-    const errEl = document.querySelector('#wf-cw-error');
-    scriptEl?.focus();
+  // ── Bindings untuk Anggota Tim (Copywriter, Talent, Editor, Desain Grafis) ──
+  if (!isKetua && roleKey) {
+    // Urgency pill active toggle
+    document.querySelectorAll('.wf-urgency-option input[name="wf-urgency"]').forEach(radio => {
+      radio.addEventListener('change', () => {
+        document.querySelectorAll('.wf-urgency-option').forEach(lbl => lbl.classList.remove('is-selected'));
+        radio.closest('.wf-urgency-option')?.classList.add('is-selected');
+      });
+    });
 
+    // Salin Script/Caption
+    document.querySelector('#btn-copy-script')?.addEventListener('click', () => {
+      const combined = `SCRIPT:\n${item.script || '-'}\n\nCAPTION:\n${item.caption || '-'}`;
+      copyToClipboard(combined, showToast, 'Script & Caption');
+    });
+
+    document.querySelector('#btn-copy-raw')?.addEventListener('click', () => {
+      const raw = item.assignedTeam?.talent?.linkUrl || item.rawFootageUrl;
+      copyToClipboard(raw, showToast, 'Link Raw Footage');
+    });
+
+    // Tombol 1-Klik: Siapkan & Edit di CapCut (Khusus Meja Kerja Editor)
+    document.querySelector('#btn-prep-capcut')?.addEventListener('click', async () => {
+      const talentSlot = item.assignedTeam?.talent || {};
+      const slug = String(item.title || 'konten').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 36);
+      const structuredName = `YMQ_RAW_${slug}_${item.pubDate || '2026'}`;
+
+      // 1. Unduh video mentah dari IndexedDB (jika tersedia)
+      let dlMsg = '';
+      if (talentSlot.mediaId) {
+        const dlRes = await downloadMediaBlob(talentSlot.mediaId, structuredName);
+        if (dlRes.ok) {
+          dlMsg = `Video mentah "${dlRes.name}" diunduh`;
+        }
+      } else if (isValidHttpUrl(talentSlot.linkUrl || item.rawFootageUrl)) {
+        window.open(talentSlot.linkUrl || item.rawFootageUrl, '_blank', 'noopener,noreferrer');
+        dlMsg = 'Tautan Raw Footage dibuka';
+      }
+
+      // 2. Salin Script, Caption & Brief ke clipboard
+      const clipboardPayload = [
+        `TEMA: ${item.title}`,
+        `PLATFORM: ${item.platform} · DEADLINE: ${item.pubDate}`,
+        `\nBRIEF:\n${item.notes || '-'}`,
+        `\nSCRIPT:\n${item.script || '-'}`,
+        `\nCAPTION:\n${item.caption || '-'}`,
+      ].join('\n');
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(clipboardPayload);
+        }
+      } catch {}
+
+      // 3. Buka CapCut Editor
+      window.open('https://www.capcut.com/editor', '_blank', 'noopener,noreferrer');
+      showToast(`${dlMsg ? `${dlMsg}, ` : ''}Script/Brief disalin ke clipboard & CapCut Editor dibuka!`);
+    });
+
+    // File input preview untuk Talent / Editor / Desain Grafis
+    const fileInput = document.querySelector('#wf-media-file');
+    const previewBox = document.querySelector('#wf-selected-file-preview');
+    fileInput?.addEventListener('change', () => {
+      const f = fileInput.files?.[0];
+      if (!f) return;
+      selectedUploadFile = f;
+      const cat = classifyMediaCategory(f);
+      if (previewBox) {
+        previewBox.innerHTML = `
+          <div class="wf-media-player-card" style="margin-top:8px;">
+            <div class="wf-media-player-title">
+              📎 ${escapeHtml(f.name)} <small>(${escapeHtml(formatFileSize(f.size))} · ${escapeHtml(cat)})</small>
+            </div>
+            ${renderLocalFilePreviewHtml(f)}
+          </div>
+        `;
+      }
+    });
+
+    // Simpan Draft (Copywriter)
     document.querySelector('#btn-cw-draft')?.addEventListener('click', () => {
       updateCopywriterWork({
         id: item.id,
-        script: scriptEl?.value || '',
-        caption: captionEl?.value || '',
+        script: document.querySelector('#wf-script')?.value || '',
+        caption: document.querySelector('#wf-caption')?.value || '',
         markReadyEdit: false,
       });
       closeModal();
@@ -1312,113 +1552,102 @@ export function openContentWorkflowModal(itemId, renderApp, showToast) {
       renderApp();
     });
 
-    document.querySelector('#wf-copywriter-form')?.addEventListener('submit', (e) => {
+    // Submit Hasil Kerja Fleksibel (Wajib ACC Ketua atau Estafet Langsung + Urgensi + IndexedDB)
+    document.querySelector('#wf-member-submit-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const sVal = scriptEl?.value.trim() || '';
-      const cVal = captionEl?.value.trim() || '';
-      if (!sVal || !cVal) {
-        if (errEl) {
-          errEl.textContent = 'Isi Script dan Caption terlebih dahulu sebelum menandai "Siap Edit".';
-          errEl.style.display = 'block';
-        }
-        (!sVal ? scriptEl : captionEl)?.focus();
-        return;
-      }
-      updateCopywriterWork({
+      const errEl = document.querySelector('#wf-member-error');
+      const destVal = document.querySelector('#wf-target-dest')?.value || 'ketua';
+      const urgencyVal = document.querySelector('input[name="wf-urgency"]:checked')?.value || 'Biasa';
+      const isDirect = destVal.startsWith('direct:');
+      const targetMode = isDirect ? 'direct' : 'ketua';
+      const directTargetKey = isDirect ? destVal.replace('direct:', '') : '';
+
+      const slot = item.assignedTeam?.[roleKey] || {};
+      let payload = {
         id: item.id,
-        script: sVal,
-        caption: cVal,
-        markReadyEdit: true,
-      });
-      closeModal();
-      showToast(`"${item.title}" ditandai "Siap Edit" dan otomatis masuk antrean Editor!`);
-      renderApp();
-    });
-  }
+        roleKey,
+        targetMode,
+        directTargetKey,
+        urgency: urgencyVal,
+      };
 
-  // Talent bindings
-  if (role === ROLES.TALENT) {
-    const rawEl = document.querySelector('#wf-talent-raw');
-    const errEl = document.querySelector('#wf-talent-error');
-    rawEl?.focus();
+      if (roleKey === 'copywriter') {
+        const sVal = document.querySelector('#wf-script')?.value.trim() || '';
+        const cVal = document.querySelector('#wf-caption')?.value.trim() || '';
+        if (!sVal || !cVal) {
+          if (errEl) {
+            errEl.textContent = 'Isi Script / Naskah dan Caption terlebih dahulu sebelum mengirim.';
+            errEl.style.display = 'block';
+          }
+          return;
+        }
+        payload.script = sVal;
+        payload.caption = cVal;
+      } else {
+        const linkVal = document.querySelector('#wf-media-link')?.value.trim() || '';
+        if (linkVal && !isValidHttpUrl(linkVal)) {
+          if (errEl) {
+            errEl.textContent = 'Tautan harus diawali https:// atau http://.';
+            errEl.style.display = 'block';
+          }
+          return;
+        }
+        if (!selectedUploadFile && !slot.mediaId && !linkVal) {
+          if (errEl) {
+            errEl.textContent = 'Unggah file media atau tempel tautan hasil kerja terlebih dahulu.';
+            errEl.style.display = 'block';
+          }
+          return;
+        }
 
-    document.querySelector('#wf-talent-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const urlVal = rawEl?.value.trim() || '';
-      if (!isValidHttpUrl(urlVal)) {
+        if (selectedUploadFile) {
+          const savedMedia = await saveMediaFile({
+            file: selectedUploadFile,
+            contentId: item.id,
+            contentTitle: item.title,
+            roleKey,
+            uploader: user.name,
+            uploaderInitials: user.avatar,
+            approved: false,
+          });
+          if (savedMedia) {
+            payload.mediaId = savedMedia.id;
+            payload.mediaName = savedMedia.name;
+            payload.mediaCategory = savedMedia.category;
+            payload.mediaSizeLabel = savedMedia.sizeLabel;
+          }
+        } else if (slot.mediaId) {
+          payload.mediaId = slot.mediaId;
+          payload.mediaName = slot.mediaName;
+          payload.mediaCategory = slot.mediaCategory;
+        }
+        payload.linkUrl = linkVal;
+      }
+
+      const res = submitRoleWorkFlexible(payload);
+      if (!res.ok) {
         if (errEl) {
-          errEl.textContent = 'Tempel tautan video mentah yang valid (https:// atau http://).';
+          errEl.textContent = res.error || 'Gagal mengirim hasil kerja.';
           errEl.style.display = 'block';
         }
-        rawEl?.focus();
         return;
       }
-      submitDivisionWork({ id: item.id, roleKey: 'talent', deliverable: urlVal });
+
       closeModal();
-      showToast(`Video mentah "${item.title}" dikirim! Indikator Talent kini selesai ✓.`);
+      const targetDef = directTargetKey ? TEAM_ROLE_DEFS.find(d => d.key === directTargetKey) : null;
+      showToast(
+        isDirect && targetDef
+          ? `"${item.title}" langsung dikirim estafet ke ${targetDef.label} (terpantau di papan Ketua Tim · Urgensi: ${urgencyVal}).`
+          : `"${item.title}" dikirim untuk ACC Ketua Tim (Urgensi: ${urgencyVal}).`
+      );
       renderApp();
     });
   }
 
-  // Desain Grafis bindings
-  if (role === ROLES.DESAIN_GRAFIS) {
-    const desEl = document.querySelector('#wf-design-url');
-    const errEl = document.querySelector('#wf-design-error');
-    desEl?.focus();
+  // ── Bindings untuk Ketua Tim ──
+  if (isKetua) {
+    const activeStage = opts.focusStage || item.pendingChairmanReviewRole || getKetuaStageForItem(item);
 
-    document.querySelector('#wf-design-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const urlVal = desEl?.value.trim() || '';
-      if (!isValidHttpUrl(urlVal)) {
-        if (errEl) {
-          errEl.textContent = 'Tempel tautan hasil desain yang valid (https:// atau http://).';
-          errEl.style.display = 'block';
-        }
-        desEl?.focus();
-        return;
-      }
-      submitDivisionWork({ id: item.id, roleKey: 'desainGrafis', deliverable: urlVal });
-      closeModal();
-      showToast(`Hasil desain "${item.title}" dikirim! Indikator Desain Grafis kini selesai ✓.`);
-      renderApp();
-    });
-  }
-
-  // Editor bindings
-  if (role === ROLES.EDITOR) {
-    const outEl = document.querySelector('#wf-output-url');
-    const errEl = document.querySelector('#wf-output-error');
-    outEl?.focus();
-
-    document.querySelector('#btn-copy-raw')?.addEventListener('click', () => {
-      copyToClipboard(item.rawFootageUrl, showToast, 'Link Raw Footage Drive');
-    });
-
-    document.querySelector('#btn-copy-script')?.addEventListener('click', () => {
-      const combined = `SCRIPT:\n${item.script || '-'}\n\nCAPTION:\n${item.caption || '-'}`;
-      copyToClipboard(combined, showToast, 'Script & Caption');
-    });
-
-    document.querySelector('#wf-editor-form')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const urlVal = outEl?.value.trim() || '';
-      if (!isValidHttpUrl(urlVal)) {
-        if (errEl) {
-          errEl.textContent = 'Tempel tautan hasil editan yang valid (diawali https:// atau http://).';
-          errEl.style.display = 'block';
-        }
-        outEl?.focus();
-        return;
-      }
-      submitEditorWork({ id: item.id, outputUrl: urlVal });
-      closeModal();
-      showToast(`Output "${item.title}" dikirim ke "Menunggu Review" untuk persetujuan Ketua Tim!`);
-      renderApp();
-    });
-  }
-
-  // Ketua Tim bindings
-  if (role === ROLES.KETUA_TIM) {
     document.querySelector('#btn-wf-delete-content')?.addEventListener('click', () => {
       closeModal();
       openDeleteContentConfirmModal(item.id, renderApp, showToast);
@@ -1438,37 +1667,77 @@ export function openContentWorkflowModal(itemId, renderApp, showToast) {
       renderApp();
     });
 
-    document.querySelector('#btn-copy-output')?.addEventListener('click', () => {
-      copyToClipboard(item.outputUrl, showToast, 'Link Output');
-    });
-
-    document.querySelector('#btn-approve-ready')?.addEventListener('click', () => {
-      reviewByKetuaTim({ id: item.id, decision: 'approve_ready' });
+    // ACC & Lanjutkan — TANPA wajib catatan!
+    document.querySelector('#btn-ketua-acc-next')?.addEventListener('click', () => {
+      const res = ketuaApproveStage({ id: item.id, roleKey: activeStage });
+      if (!res.ok) {
+        showToast(res.error || 'Gagal memproses ACC.');
+        return;
+      }
       closeModal();
-      showToast(`"${item.title}" disetujui Ketua Tim → Siap Tayang!`);
+      showToast(`"${item.title}" di-ACC & dilanjutkan ke tahap ${res.item.status}! Media disinkron ke Aset & File.`);
       renderApp();
     });
 
-    document.querySelector('#btn-approve-publish')?.addEventListener('click', () => {
-      reviewByKetuaTim({ id: item.id, decision: 'approve_publish' });
+    // Toggle kotak Catatan Perbaikan HANYA saat klik tombol Revisi
+    const reviseBox = document.querySelector('#ketua-revise-box');
+    const revNoteInput = document.querySelector('#wf-ketua-rev-note');
+    const revErrEl = document.querySelector('#wf-ketua-rev-error');
+
+    document.querySelector('#btn-ketua-toggle-revise')?.addEventListener('click', () => {
+      if (reviseBox) {
+        reviseBox.style.display = 'block';
+        revNoteInput?.focus();
+      }
+    });
+
+    document.querySelector('#btn-ketua-cancel-revise')?.addEventListener('click', () => {
+      if (reviseBox) reviseBox.style.display = 'none';
+      if (revErrEl) revErrEl.style.display = 'none';
+    });
+
+    document.querySelector('#btn-ketua-confirm-revise')?.addEventListener('click', () => {
+      const note = revNoteInput?.value?.trim() || '';
+      if (!note) {
+        if (revErrEl) {
+          revErrEl.textContent = 'Catatan perbaikan wajib diisi saat mengembalikan tugas untuk Revisi.';
+          revErrEl.style.display = 'block';
+        }
+        revNoteInput?.focus();
+        return;
+      }
+      const res = ketuaReviseStage({ id: item.id, roleKey: activeStage, revisionNote: note });
+      if (!res.ok) {
+        if (revErrEl) {
+          revErrEl.textContent = res.error;
+          revErrEl.style.display = 'block';
+        }
+        return;
+      }
       closeModal();
-      showToast(`"${item.title}" disetujui & ditandai Dipublikasikan!`);
+      const recalledSuffix = res.recalledRoles?.length
+        ? ` · Ditarik otomatis (Recall) dari ${res.recalledRoles.join(', ')}!`
+        : '';
+      showToast(`Revisi dikirim untuk "${item.title}"${recalledSuffix}`);
       renderApp();
     });
 
-    document.querySelector('#btn-rev-editor')?.addEventListener('click', () => {
-      const note = document.querySelector('#wf-rev-note')?.value || '';
-      reviewByKetuaTim({ id: item.id, decision: 'request_revision', revisionTarget: 'editor', revisionNotes: note });
+    // Publikasi Akhir: Siap Tayang -> Publikasi (Sudah Tayang) + Link Postingan Live
+    document.querySelector('#btn-mark-published')?.addEventListener('click', () => {
+      const liveEl = document.querySelector('#wk-live-post-url');
+      const liveErr = document.querySelector('#wk-live-url-error');
+      const liveUrl = liveEl?.value?.trim() || '';
+      if (liveUrl && !isValidHttpUrl(liveUrl)) {
+        if (liveErr) {
+          liveErr.textContent = 'Link Postingan Live harus diawali https:// atau http://.';
+          liveErr.style.display = 'block';
+        }
+        liveEl?.focus();
+        return;
+      }
+      publishContentWithLiveLink({ id: item.id, livePostUrl: liveUrl });
       closeModal();
-      showToast(`"${item.title}" dikembalikan ke antrean "Siap Edit" Editor dengan catatan revisi.`);
-      renderApp();
-    });
-
-    document.querySelector('#btn-rev-cw')?.addEventListener('click', () => {
-      const note = document.querySelector('#wf-rev-note')?.value || '';
-      reviewByKetuaTim({ id: item.id, decision: 'request_revision', revisionTarget: 'copywriter', revisionNotes: note });
-      closeModal();
-      showToast(`"${item.title}" dikembalikan ke Copywriter sebagai "Revisi Naskah".`);
+      showToast(`"${item.title}" resmi ditandai Sudah Tayang (Publikasi)!`);
       renderApp();
     });
 
@@ -1477,8 +1746,6 @@ export function openContentWorkflowModal(itemId, renderApp, showToast) {
       const titleEl = document.querySelector('#wk-title');
       const errEl = document.querySelector('#wf-ketua-error');
       const title = titleEl?.value.trim() || '';
-      const rawFootageUrl = document.querySelector('#wk-raw-url')?.value.trim() || '';
-
       if (!title) {
         if (errEl) {
           errEl.textContent = 'Judul konten wajib diisi.';
@@ -1487,23 +1754,13 @@ export function openContentWorkflowModal(itemId, renderApp, showToast) {
         titleEl?.focus();
         return;
       }
-      if (rawFootageUrl && !isValidHttpUrl(rawFootageUrl)) {
-        if (errEl) {
-          errEl.textContent = 'Tautan Raw Footage harus diawali https:// atau http://.';
-          errEl.style.display = 'block';
-        }
-        return;
-      }
 
       updateContentByKetua({
         id: item.id,
         title,
         status: document.querySelector('#wk-status')?.value || item.status,
-        assigneeCopywriter: document.querySelector('#wk-cw')?.value || item.assigneeCopywriter,
-        assigneeEditor: document.querySelector('#wk-ed')?.value || item.assigneeEditor,
         deadline: document.querySelector('#wk-deadline')?.value || item.deadline,
         priority: document.querySelector('#wk-priority')?.value || item.priority,
-        rawFootageUrl,
         notes: document.querySelector('#wk-notes')?.value || '',
       });
       closeModal();

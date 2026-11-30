@@ -6,6 +6,7 @@
  */
 
 import { formatShortDateId, formatScheduleTileDate } from '../utils/helpers.js';
+import { approveMediaForContent } from '../utils/mediaDb.js';
 
 export const ROLES = {
   KETUA_TIM: 'Ketua Tim',
@@ -275,6 +276,26 @@ export const pipelineStages = [
   { id: 'siap',      label: 'Siap Tayang',       icon: '🚀' },
   { id: 'published', label: 'Dipublikasikan',    icon: '📡' },
 ];
+
+export const KETUA_PIPELINE_STAGES = [
+  { id: 'ide',          label: 'Ide / Perencanaan',        icon: '💡', batchable: false },
+  { id: 'copywriter',   label: 'Proses Copywriter',        icon: '✍️', batchable: true, roleKey: 'copywriter' },
+  { id: 'talent',       label: 'Proses Talent',            icon: '🎥', batchable: true, roleKey: 'talent' },
+  { id: 'editor',       label: 'Proses Editor',            icon: '🎬', batchable: true, roleKey: 'editor' },
+  { id: 'desainGrafis', label: 'Proses Desain Grafis',     icon: '🎨', batchable: true, roleKey: 'desainGrafis' },
+  { id: 'review',       label: 'Menunggu Review Akhir',    icon: '👁', batchable: true, roleKey: 'review' },
+  { id: 'siap',         label: 'Siap Tayang',              icon: '🚀', batchable: false },
+  { id: 'published',    label: 'Publikasi (Sudah Tayang)', icon: '📡', batchable: false },
+];
+
+export const MEMBER_PIPELINE_COLUMNS = [
+  { id: 'todo',        label: 'Tugas Baru',   icon: '📥' },
+  { id: 'waiting_acc', label: 'Menunggu ACC', icon: '⏳' },
+  { id: 'revision',    label: 'Revisi',       icon: '🔄' },
+  { id: 'done',        label: 'Selesai',      icon: '✅' },
+];
+
+export const URGENCY_LEVELS = ['Biasa', 'Sedang', 'Penting'];
 
 export function isCopywriterQueueItem(item) {
   return ['Ide', 'Perlu Naskah', 'Proses Copywriter', 'Revisi Naskah'].includes(item.status);
@@ -1022,16 +1043,171 @@ function buildDefaultAssignedTeam(item) {
   };
 }
 
+function normalizeSlotObject(slot, fallbackEnabled = false, fallbackAssignee = '') {
+  const s = slot && typeof slot === 'object' ? slot : {};
+  return {
+    enabled: Boolean(s.enabled ?? fallbackEnabled),
+    assignee: String(s.assignee ?? fallbackAssignee ?? ''),
+    done: Boolean(s.done),
+    status: s.status || '',
+    deliverable: String(s.deliverable || ''),
+    linkUrl: String(s.linkUrl || ''),
+    mediaId: String(s.mediaId || ''),
+    mediaName: String(s.mediaName || ''),
+    mediaCategory: String(s.mediaCategory || ''),
+    urgency: URGENCY_LEVELS.includes(s.urgency) ? s.urgency : 'Biasa',
+    targetMode: s.targetMode === 'direct' ? 'direct' : 'ketua',
+    directTargetKey: String(s.directTargetKey || ''),
+    revisionNote: String(s.revisionNote || ''),
+  };
+}
+
+function hydrateInitialSlotStatuses(item) {
+  const st = item.status;
+  const enabledDefs = TEAM_ROLE_DEFS.filter(d => item.assignedTeam[d.key]?.enabled);
+
+  // Jika sudah punya status eksplisit pada minimal satu slot, pertahankan!
+  if (enabledDefs.some(d => item.assignedTeam[d.key]?.status)) {
+    enabledDefs.forEach(d => {
+      if (!item.assignedTeam[d.key].status) {
+        item.assignedTeam[d.key].status = item.assignedTeam[d.key].done ? 'done' : 'locked';
+      }
+    });
+    return;
+  }
+
+  // Seed awal realistis: cnt-03 berstatus waiting_acc dengan urgensi Penting untuk demo sorotan Ketua Tim
+  if (item.id === 'cnt-03' && st === 'Perlu Naskah') {
+    item.script = 'Opening testimoni: "Dulu terbata-bata, alhamdulillah sekarang lancar murojaah setiap pagi."';
+    item.caption = 'Kisah nyata alumni batch 12 Yayasan Motivator Qur\'an. Daftar batch berikutnya via link bio!';
+    item.assignedTeam.copywriter.status = 'waiting_acc';
+    item.assignedTeam.copywriter.done = false;
+    item.assignedTeam.copywriter.deliverable = `Script: ${item.script}\nCaption: ${item.caption}`;
+    item.assignedTeam.copywriter.urgency = 'Penting';
+    item.assignedTeam.copywriter.targetMode = 'ketua';
+    item.pendingChairmanReviewRole = 'copywriter';
+    item.submissionUrgency = 'Penting';
+    if (item.assignedTeam.talent?.enabled) item.assignedTeam.talent.status = 'locked';
+    if (item.assignedTeam.editor?.enabled) item.assignedTeam.editor.status = 'locked';
+    return;
+  }
+
+  if (st === 'Menunggu ACC Ketua') {
+    enabledDefs.forEach(d => {
+      item.assignedTeam[d.key].status = 'locked';
+      item.assignedTeam[d.key].done = false;
+    });
+    return;
+  }
+
+  if (['Siap Tayang', 'Dipublikasikan', 'Menunggu Review'].includes(st)) {
+    enabledDefs.forEach(d => {
+      item.assignedTeam[d.key].status = 'done';
+      item.assignedTeam[d.key].done = true;
+    });
+    return;
+  }
+
+  if (st === 'Revisi Naskah') {
+    enabledDefs.forEach((d, idx) => {
+      if (d.key === 'copywriter' || idx === 0) {
+        item.assignedTeam[d.key].status = 'revision';
+        item.assignedTeam[d.key].done = false;
+        item.assignedTeam[d.key].revisionNote = item.notes || 'Perlu perbaikan naskah sesuai arahan Ketua Tim.';
+      } else {
+        item.assignedTeam[d.key].status = 'locked';
+        item.assignedTeam[d.key].done = false;
+      }
+    });
+    return;
+  }
+
+  // Untuk status aktif lainnya: tandai done = 'done', slot aktif pertama = 'todo', sisanya = 'locked'
+  let assignedFirstTodo = false;
+  enabledDefs.forEach(d => {
+    const slot = item.assignedTeam[d.key];
+    if (slot.done) {
+      slot.status = 'done';
+    } else if (!assignedFirstTodo) {
+      slot.status = 'todo';
+      assignedFirstTodo = true;
+    } else {
+      slot.status = 'locked';
+    }
+  });
+}
+
 function normalizeContentItem(item) {
   if (!item.assignedTeam || typeof item.assignedTeam !== 'object') {
     item.assignedTeam = buildDefaultAssignedTeam(item);
   }
+  TEAM_ROLE_DEFS.forEach(d => {
+    item.assignedTeam[d.key] = normalizeSlotObject(item.assignedTeam[d.key]);
+  });
   if (item.inspirationUrl === undefined) {
     item.inspirationUrl = item.rawFootageUrl
       ? item.rawFootageUrl.replace('drive.google.com/drive/folders/', 'www.instagram.com/reel/')
       : '';
   }
+  if (item.livePostUrl === undefined) {
+    item.livePostUrl = item.status === 'Dipublikasikan'
+      ? 'https://www.youtube.com/watch?v=demo-ymq-tim-pengajar'
+      : '';
+  }
+  if (item.pendingChairmanReviewRole === undefined) {
+    item.pendingChairmanReviewRole = '';
+  }
+  if (!URGENCY_LEVELS.includes(item.submissionUrgency)) {
+    item.submissionUrgency = 'Biasa';
+  }
+  hydrateInitialSlotStatuses(item);
   return item;
+}
+
+export function getKetuaStageForItem(item) {
+  if (!item) return 'ide';
+  normalizeContentItem(item);
+  const st = item.status;
+  if (st === 'Dipublikasikan') return 'published';
+  if (st === 'Siap Tayang') return 'siap';
+  if (st === 'Menunggu Review') return 'review';
+  if (st === 'Menunggu ACC Ketua') return 'ide';
+
+  // Prioritaskan kolom divisi yang sedang menunggu pantauan/ACC Ketua Tim (baik Wajib ACC maupun Estafet Langsung)
+  if (item.pendingChairmanReviewRole && item.assignedTeam?.[item.pendingChairmanReviewRole]?.enabled) {
+    return item.pendingChairmanReviewRole;
+  }
+
+  if (st === 'Ide') return 'ide';
+
+  // Cari divisi pertama yang belum selesai (revision / waiting_acc / todo)
+  const pendingDef = TEAM_ROLE_DEFS.find(d => {
+    const sl = item.assignedTeam?.[d.key];
+    return sl?.enabled && sl.status !== 'done';
+  });
+  if (pendingDef) return pendingDef.key;
+
+  return 'review';
+}
+
+export function getMemberColumnForItem(item, role) {
+  const roleKey = getRoleKeyForRole(role);
+  if (!roleKey || !item) return null;
+  normalizeContentItem(item);
+  if (item.status === 'Menunggu ACC Ketua') return null;
+
+  const slot = item.assignedTeam?.[roleKey];
+  if (!slot || !slot.enabled) return null;
+  if (slot.status === 'locked') return null;
+  if (['todo', 'waiting_acc', 'revision', 'done'].includes(slot.status)) {
+    return slot.status;
+  }
+  return slot.done ? 'done' : null;
+}
+
+export function getNotificationsForRole(role) {
+  if (!role || role === ROLES.KETUA_TIM) return notificationsData;
+  return notificationsData.filter(n => !n.targetRole || n.targetRole === 'all' || n.targetRole === role);
 }
 
 export let usersData = deepClone(INITIAL_USERS);
@@ -1076,6 +1252,10 @@ export function syncDerivedArrays() {
       category: item.category,
       status: item.status,
       displayStage: getDisplayWorkflowStage(item),
+      ketuaStage: getKetuaStageForItem(item),
+      pendingChairmanReviewRole: item.pendingChairmanReviewRole || '',
+      submissionUrgency: item.submissionUrgency || 'Biasa',
+      livePostUrl: item.livePostUrl || '',
       statusClass: item.isOverdue ? 'st-late' : meta.statusClass,
       stage: meta.stage,
       prodDate: item.prodDate,
@@ -1109,6 +1289,10 @@ export function syncDerivedArrays() {
       category: item.category,
       status: item.status,
       displayStage: getDisplayWorkflowStage(item),
+      ketuaStage: getKetuaStageForItem(item),
+      pendingChairmanReviewRole: item.pendingChairmanReviewRole || '',
+      submissionUrgency: item.submissionUrgency || 'Biasa',
+      livePostUrl: item.livePostUrl || '',
       statusClass: item.isOverdue ? 'st-late' : meta.statusClass,
       stage: meta.stage,
       owner: stageAssignee,
@@ -1152,6 +1336,10 @@ export function syncDerivedArrays() {
       priority: item.priority || 'Normal',
       status: item.status,
       displayStage: getDisplayWorkflowStage(item),
+      ketuaStage: getKetuaStageForItem(item),
+      pendingChairmanReviewRole: item.pendingChairmanReviewRole || '',
+      submissionUrgency: item.submissionUrgency || 'Biasa',
+      livePostUrl: item.livePostUrl || '',
       statusClass: item.isOverdue ? 'st-late' : meta.statusClass,
       stage: meta.stage,
       script: item.script || '',
@@ -1455,6 +1643,7 @@ export function saveWorkspaceState() {
       usersData,
       notificationsData,
       recentActivities,
+      assetsData,
     }));
   } catch {
     // Abaikan kuota penuh pada mode demo
@@ -1514,6 +1703,9 @@ export function hydrateFromStorage() {
           }
           if (Array.isArray(parsed.recentActivities)) {
             replaceArrayInPlace(recentActivities, parsed.recentActivities);
+          }
+          if (Array.isArray(parsed.assetsData)) {
+            replaceArrayInPlace(assetsData, parsed.assetsData);
           }
         }
       }
@@ -1639,8 +1831,8 @@ export function resetDemoWorkspace(keepSession = true) {
 // Mutasi Alur Kerja Terhubung Lintas Peran (Ketua Tim -> Copywriter -> Editor -> Ketua Tim)
 // ─────────────────────────────────────────────────────────────────────────────
 
-function pushActivityAndNotification({ actor, action, target, notifType, notifIcon, notifTitle, notifBody, notifRoute }) {
-  const stamp = Date.now();
+function pushActivityAndNotification({ actor, action, target, notifType, notifIcon, notifTitle, notifBody, notifRoute, targetRole = 'all' }) {
+  const stamp = Date.now() + Math.floor(Math.random() * 1000);
   recentActivities.unshift({
     id: `act-${stamp}`,
     user: actor?.name || currentUser?.name || 'Tim YMQ',
@@ -1661,10 +1853,472 @@ function pushActivityAndNotification({ actor, action, target, notifType, notifIc
       body: notifBody || target,
       time: 'Baru saja',
       read: false,
-      route: notifRoute || 'Manajemen tugas',
+      route: notifRoute || 'Alur produksi',
+      targetRole,
     });
-    if (notificationsData.length > 15) notificationsData.pop();
+    if (notificationsData.length > 25) notificationsData.pop();
   }
+}
+
+export function registerApprovedMediaAsset({
+  mediaId,
+  name,
+  category,
+  sizeLabel,
+  project,
+  uploader,
+  uploaderInitials,
+  url = '',
+}) {
+  if (!name) return null;
+  const exists = assetsData.some(a => (mediaId && a.mediaId === mediaId) || (a.name === name && a.project === project));
+  if (exists) return null;
+
+  const assetType = category === 'Audio / Backsound'
+    ? 'Audio / Backsound'
+    : category === 'Gambar / Desain'
+      ? 'Gambar / Desain'
+      : 'Video';
+
+  const rec = {
+    id: `ast-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    mediaId: mediaId || '',
+    name,
+    type: assetType,
+    size: sizeLabel || 'Media Lokal',
+    project: project || 'Produksi Tim',
+    uploader: uploader || 'Tim Kreatif',
+    initials: uploaderInitials || initialsFromName(uploader || 'TK'),
+    date: 'Hari ini',
+    url: url || '#',
+    tag: assetType,
+    isIndexedDb: Boolean(mediaId),
+  };
+  assetsData.unshift(rec);
+  saveWorkspaceState();
+  return rec;
+}
+
+/**
+ * Pengiriman hasil kerja fleksibel oleh Anggota Tim (Copywriter / Talent / Editor / Desain Grafis):
+ * - Mendukung teks (Copywriter) atau Media IndexedDB + Link (Talent/Editor/Desain Grafis)
+ * - Mendukung tujuan kirim: 'ketua' (Wajib ACC) atau 'direct' (Estafet langsung ke peran berikutnya)
+ * - Mendukung tingkat urgensi: 'Biasa' | 'Sedang' | 'Penting'
+ * - Selalu terpantau di papan Ketua Tim!
+ */
+export function submitRoleWorkFlexible({
+  id,
+  roleKey,
+  script = '',
+  caption = '',
+  linkUrl = '',
+  mediaId = '',
+  mediaName = '',
+  mediaCategory = '',
+  mediaSizeLabel = '',
+  targetMode = 'ketua',
+  directTargetKey = '',
+  urgency = 'Biasa',
+}) {
+  const item = contentItems.find(c => c.id === id);
+  if (!item) return { ok: false, error: 'Konten tidak ditemukan.' };
+  normalizeContentItem(item);
+
+  const def = TEAM_ROLE_DEFS.find(d => d.key === roleKey);
+  const slot = item.assignedTeam?.[roleKey];
+  if (!def || !slot || !slot.enabled) {
+    return { ok: false, error: 'Divisi ini tidak ditugaskan pada konten tersebut.' };
+  }
+
+  const actor = getCurrentUser();
+  const safeUrgency = URGENCY_LEVELS.includes(urgency) ? urgency : 'Biasa';
+  const cleanLink = String(linkUrl || '').trim();
+  const cleanScript = String(script || '').trim();
+  const cleanCaption = String(caption || '').trim();
+
+  if (roleKey === 'copywriter') {
+    item.script = cleanScript;
+    item.caption = cleanCaption;
+    slot.deliverable = `${cleanScript ? `Script: ${cleanScript}` : ''}${cleanScript && cleanCaption ? '\n' : ''}${cleanCaption ? `Caption: ${cleanCaption}` : ''}`;
+  } else {
+    slot.linkUrl = cleanLink;
+    if (mediaId) {
+      slot.mediaId = mediaId;
+      slot.mediaName = mediaName || 'File Media';
+      slot.mediaCategory = mediaCategory || 'Video';
+      slot.mediaSizeLabel = mediaSizeLabel || '';
+    }
+    slot.deliverable = cleanLink || (slot.mediaName ? `File: ${slot.mediaName}` : slot.deliverable);
+
+    if (roleKey === 'talent') {
+      if (cleanLink) item.rawFootageUrl = cleanLink;
+    } else if (roleKey === 'editor' || roleKey === 'desainGrafis') {
+      if (cleanLink) item.outputUrl = cleanLink;
+    }
+  }
+
+  slot.urgency = safeUrgency;
+  slot.revisionNote = '';
+  slot.targetMode = targetMode === 'direct' ? 'direct' : 'ketua';
+
+  // Selalu masuk pantauan Ketua Tim agar Ketua dapat ACC atau Revisi (+ Recall)
+  item.pendingChairmanReviewRole = roleKey;
+  item.submissionUrgency = safeUrgency;
+  item.isOverdue = false;
+
+  const isValidDirect =
+    targetMode === 'direct' &&
+    directTargetKey &&
+    directTargetKey !== roleKey &&
+    item.assignedTeam?.[directTargetKey]?.enabled;
+
+  if (isValidDirect) {
+    const nextDef = TEAM_ROLE_DEFS.find(d => d.key === directTargetKey);
+    slot.directTargetKey = directTargetKey;
+    slot.status = 'waiting_acc';
+    slot.done = true; // Progres estafet sudah dikirim, tetap dipantau Ketua untuk ACC/Recall
+
+    // Langsung buka Tugas Baru untuk penerima estafet berikutnya
+    item.assignedTeam[directTargetKey].status = 'todo';
+    item.assignedTeam[directTargetKey].done = false;
+    item.status = nextDef?.key === 'editor' ? 'Siap Edit' : (nextDef?.statusLabel || 'Siap Edit');
+
+    // Notifikasi ke penerima estafet
+    pushActivityAndNotification({
+      actor,
+      action: `mengirim langsung (estafet ${safeUrgency}) ke ${nextDef?.label || directTargetKey}`,
+      target: item.title,
+      notifType: 'task',
+      notifIcon: '⚡',
+      notifTitle: `Tugas Baru (Estafet dari ${def.label})`,
+      notifBody: `${actor?.name || def.label} langsung meneruskan "${item.title}" ke ${nextDef?.label} (${item.assignedTeam[directTargetKey].assignee || nextDef?.label}).`,
+      notifRoute: 'Alur produksi',
+      targetRole: nextDef?.role || 'all',
+    });
+
+    // Notifikasi pantauan ke Ketua Tim
+    pushActivityAndNotification({
+      actor,
+      action: `estafet ${def.label} → ${nextDef?.label} (${safeUrgency})`,
+      target: item.title,
+      notifType: safeUrgency === 'Penting' ? 'deadline' : 'approval',
+      notifIcon: safeUrgency === 'Penting' ? '🚨' : '👁',
+      notifTitle: `${safeUrgency === 'Penting' ? '[PENTING] ' : ''}Pantauan Estafet: ${def.label} → ${nextDef?.label}`,
+      notifBody: `"${item.title}" diteruskan langsung ke ${nextDef?.label}. Ketua Tim dapat mengecek, ACC, atau klik Revisi (Tarik Otomatis).`,
+      notifRoute: 'Alur produksi',
+      targetRole: ROLES.KETUA_TIM,
+    });
+  } else {
+    // Kirim ke Ketua Tim (Cek Dulu / Wajib ACC)
+    slot.directTargetKey = '';
+    slot.status = 'waiting_acc';
+    slot.done = false;
+
+    // Pastikan tahap downstream belum terbuka sebelum Ketua ACC
+    const curIdx = TEAM_ROLE_DEFS.findIndex(d => d.key === roleKey);
+    TEAM_ROLE_DEFS.slice(curIdx + 1).forEach(d => {
+      if (item.assignedTeam?.[d.key]?.enabled && !item.assignedTeam[d.key].done) {
+        item.assignedTeam[d.key].status = 'locked';
+      }
+    });
+
+    item.status = def.statusLabel;
+
+    pushActivityAndNotification({
+      actor,
+      action: `mengirim hasil ${def.label} untuk ACC Ketua (${safeUrgency})`,
+      target: item.title,
+      notifType: safeUrgency === 'Penting' ? 'deadline' : 'approval',
+      notifIcon: safeUrgency === 'Penting' ? '🚨' : '⏳',
+      notifTitle: `${safeUrgency === 'Penting' ? '[PENTING] ' : ''}Menunggu ACC Ketua (${def.label})`,
+      notifBody: `${actor?.name || def.label} mengirim hasil kerja "${item.title}" dengan urgensi ${safeUrgency}.`,
+      notifRoute: 'Alur produksi',
+      targetRole: ROLES.KETUA_TIM,
+    });
+  }
+
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return { ok: true, item };
+}
+
+/**
+ * Ketua Tim ACC & Lanjutkan (TANPA wajib mengisi catatan):
+ * - Menandai divisi selesai (✓ di Kalender), meloloskan media IndexedDB ke Aset & File,
+ *   dan membuka Tugas Baru pada peran berikutnya.
+ */
+export function ketuaApproveStage({ id, roleKey }) {
+  const item = contentItems.find(c => c.id === id);
+  if (!item) return { ok: false, error: 'Konten tidak ditemukan.' };
+  normalizeContentItem(item);
+  const actor = getCurrentUser();
+
+  if (roleKey === 'review' || (!roleKey && item.status === 'Menunggu Review')) {
+    TEAM_ROLE_DEFS.forEach(d => {
+      const sl = item.assignedTeam?.[d.key];
+      if (sl?.enabled) {
+        sl.status = 'done';
+        sl.done = true;
+        if (sl.mediaId) {
+          registerApprovedMediaAsset({
+            mediaId: sl.mediaId,
+            name: sl.mediaName || `${d.label}_${item.title}`,
+            category: sl.mediaCategory || 'Video',
+            sizeLabel: sl.mediaSizeLabel || 'Media IndexedDB',
+            project: item.title,
+            uploader: sl.assignee || d.label,
+            uploaderInitials: initialsFromName(sl.assignee || d.label),
+            url: sl.linkUrl || '#',
+          });
+        }
+      }
+    });
+    item.pendingChairmanReviewRole = '';
+    item.submissionUrgency = 'Biasa';
+    item.status = 'Siap Tayang';
+    item.isOverdue = false;
+
+    approveMediaForContent(item.id).catch(() => {});
+    pushActivityAndNotification({
+      actor,
+      action: 'menyetujui Review Akhir → Siap Tayang',
+      target: item.title,
+      notifType: 'approval',
+      notifIcon: '🚀',
+      notifTitle: 'ACC Akhir: Konten Siap Tayang',
+      notifBody: `${actor?.name || 'Ketua Tim'} menyetujui "${item.title}" untuk masuk tahap Siap Tayang.`,
+      notifRoute: 'Alur produksi',
+      targetRole: 'all',
+    });
+
+    syncDerivedArrays();
+    saveWorkspaceState();
+    return { ok: true, item };
+  }
+
+  const def = TEAM_ROLE_DEFS.find(d => d.key === roleKey);
+  const slot = item.assignedTeam?.[roleKey];
+  if (!def || !slot) {
+    return { ok: false, error: 'Tahap tidak valid.' };
+  }
+
+  slot.status = 'done';
+  slot.done = true;
+  slot.revisionNote = '';
+
+  // Sinkronkan file media IndexedDB yang di-ACC ke menu Aset & File
+  if (slot.mediaId) {
+    approveMediaForContent(item.id, roleKey).catch(() => {});
+    registerApprovedMediaAsset({
+      mediaId: slot.mediaId,
+      name: slot.mediaName || `${def.label}_${item.title}`,
+      category: slot.mediaCategory || 'Video',
+      sizeLabel: slot.mediaSizeLabel || 'Media IndexedDB',
+      project: item.title,
+      uploader: slot.assignee || def.label,
+      uploaderInitials: initialsFromName(slot.assignee || def.label),
+      url: slot.linkUrl || '#',
+    });
+  }
+
+  item.pendingChairmanReviewRole = '';
+  item.submissionUrgency = 'Biasa';
+  item.isOverdue = false;
+
+  // Cari divisi berikutnya yang belum selesai
+  const curIdx = TEAM_ROLE_DEFS.findIndex(d => d.key === roleKey);
+  const nextDef = TEAM_ROLE_DEFS.slice(curIdx + 1).find(d => item.assignedTeam?.[d.key]?.enabled && item.assignedTeam[d.key].status !== 'done');
+
+  if (nextDef) {
+    const nextSlot = item.assignedTeam[nextDef.key];
+    nextSlot.status = 'todo';
+    nextSlot.done = false;
+    item.status = nextDef.key === 'editor' ? 'Siap Edit' : nextDef.statusLabel;
+
+    pushActivityAndNotification({
+      actor,
+      action: `ACC ${def.label} → lanjut ke ${nextDef.label}`,
+      target: item.title,
+      notifType: 'task',
+      notifIcon: '✅',
+      notifTitle: `Tugas Baru untuk ${nextDef.label}`,
+      notifBody: `${actor?.name || 'Ketua Tim'} menyetujui tahap ${def.label} untuk "${item.title}". Sekarang masuk Tugas Baru ${nextDef.label} (${nextSlot.assignee || nextDef.label}).`,
+      notifRoute: 'Alur produksi',
+      targetRole: nextDef.role,
+    });
+  } else {
+    item.status = 'Menunggu Review';
+    pushActivityAndNotification({
+      actor,
+      action: `ACC ${def.label} → Menunggu Review Akhir`,
+      target: item.title,
+      notifType: 'approval',
+      notifIcon: '👁',
+      notifTitle: 'Siap Review Akhir Ketua Tim',
+      notifBody: `Semua divisi untuk "${item.title}" telah di-ACC. Lanjutkan Review Akhir untuk masuk Siap Tayang.`,
+      notifRoute: 'Alur produksi',
+      targetRole: ROLES.KETUA_TIM,
+    });
+  }
+
+  // Beri tahu pengirim bahwa bagiannya sudah di-ACC & Selesai
+  pushActivityAndNotification({
+    actor,
+    action: `ACC tugas ${def.label}`,
+    target: item.title,
+    notifType: 'approval',
+    notifIcon: '🎉',
+    notifTitle: `Di-ACC Ketua Tim (${def.label})`,
+    notifBody: `Kerja bagus! Bagian ${def.label} untuk "${item.title}" telah di-ACC dan dipindahkan ke Selesai.`,
+    notifRoute: 'Alur produksi',
+    targetRole: def.role,
+  });
+
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return { ok: true, item };
+}
+
+/**
+ * Ketua Tim REVISI (Wajib Catatan Perbaikan + Tarik Otomatis / Recall dari divisi selanjutnya):
+ */
+export function ketuaReviseStage({ id, roleKey, revisionNote }) {
+  const cleanNote = String(revisionNote || '').trim();
+  if (!cleanNote) {
+    return { ok: false, error: 'Catatan perbaikan wajib diisi saat mengembalikan tugas untuk Revisi.' };
+  }
+
+  const item = contentItems.find(c => c.id === id);
+  if (!item) return { ok: false, error: 'Konten tidak ditemukan.' };
+  normalizeContentItem(item);
+
+  const actor = getCurrentUser();
+  const targetKey = roleKey === 'review'
+    ? (TEAM_ROLE_DEFS.slice().reverse().find(d => item.assignedTeam?.[d.key]?.enabled)?.key || 'editor')
+    : roleKey;
+
+  const def = TEAM_ROLE_DEFS.find(d => d.key === targetKey);
+  const slot = item.assignedTeam?.[targetKey];
+  if (!def || !slot) {
+    return { ok: false, error: 'Divisi tujuan revisi tidak ditemukan.' };
+  }
+
+  // 1. Kembalikan ke kolom Revisi milik divisi pengirim
+  slot.status = 'revision';
+  slot.done = false;
+  slot.revisionNote = cleanNote;
+  const previousDirectTarget = slot.directTargetKey;
+  slot.directTargetKey = '';
+
+  // 2. Mekanisme Tarik Otomatis (RECALL) dari semua divisi downstream yang terlanjur menerima estafet
+  const curIdx = TEAM_ROLE_DEFS.findIndex(d => d.key === targetKey);
+  const recalledRoles = [];
+  TEAM_ROLE_DEFS.slice(curIdx + 1).forEach(downDef => {
+    const downSlot = item.assignedTeam?.[downDef.key];
+    if (!downSlot || !downSlot.enabled) return;
+
+    const wasActiveDownstream =
+      downSlot.status === 'todo' ||
+      downSlot.status === 'waiting_acc' ||
+      previousDirectTarget === downDef.key;
+
+    downSlot.status = 'locked';
+    downSlot.done = false;
+
+    if (wasActiveDownstream) {
+      recalledRoles.push(downDef);
+      const workLabel = targetKey === 'copywriter' ? 'Script' : def.label;
+      pushActivityAndNotification({
+        actor,
+        action: `menarik otomatis (recall) tugas dari ${downDef.label}`,
+        target: item.title,
+        notifType: 'revision',
+        notifIcon: '⚠️',
+        notifTitle: `Konten Ditunda: Sedang dalam Revisi ${workLabel} oleh ${def.label}`,
+        notifBody: `Tugas "${item.title}" ditarik sementara dari antrean Tugas Baru ${downDef.label} karena sedang direvisi oleh ${def.label}. Akan masuk kembali setelah di-ACC Ketua Tim.`,
+        notifRoute: 'Alur produksi',
+        targetRole: downDef.role,
+      });
+    }
+  });
+
+  // 3. Notifikasi merah ke divisi yang harus merevisi
+  item.status = targetKey === 'copywriter' ? 'Revisi Naskah' : def.statusLabel;
+  item.notes = `Revisi Ketua Tim: ${cleanNote}`;
+  item.pendingChairmanReviewRole = '';
+  item.submissionUrgency = 'Biasa';
+
+  pushActivityAndNotification({
+    actor,
+    action: `mengembalikan tugas ke Revisi ${def.label}`,
+    target: item.title,
+    notifType: 'revision',
+    notifIcon: '🔄',
+    notifTitle: `Revisi dari Ketua Tim (${def.label})`,
+    notifBody: `"${item.title}": ${cleanNote}`,
+    notifRoute: 'Alur produksi',
+    targetRole: def.role,
+  });
+
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return { ok: true, item, recalledRoles: recalledRoles.map(r => r.label) };
+}
+
+/**
+ * ACC Massal Terpisah Per Kolom (Ketua Tim)
+ */
+export function ketuaBatchApproveColumn(itemIds, stageId) {
+  const ids = Array.isArray(itemIds) ? itemIds : [];
+  let approvedCount = 0;
+  ids.forEach(id => {
+    const item = contentItems.find(c => c.id === id);
+    if (!item) return;
+    if (getKetuaStageForItem(item) !== stageId) return;
+    const res = ketuaApproveStage({ id, roleKey: stageId });
+    if (res.ok) approvedCount += 1;
+  });
+  return approvedCount;
+}
+
+/**
+ * Publikasi Akhir: Siap Tayang -> Publikasi (Sudah Tayang) + Link Postingan Live
+ */
+export function publishContentWithLiveLink({ id, livePostUrl = '' }) {
+  const item = contentItems.find(c => c.id === id);
+  if (!item) return { ok: false, error: 'Konten tidak ditemukan.' };
+  normalizeContentItem(item);
+  const actor = getCurrentUser();
+
+  item.livePostUrl = String(livePostUrl || '').trim();
+  item.status = 'Dipublikasikan';
+  item.pendingChairmanReviewRole = '';
+  item.submissionUrgency = 'Biasa';
+  item.isOverdue = false;
+  TEAM_ROLE_DEFS.forEach(d => {
+    if (item.assignedTeam?.[d.key]?.enabled) {
+      item.assignedTeam[d.key].status = 'done';
+      item.assignedTeam[d.key].done = true;
+    }
+  });
+
+  approveMediaForContent(item.id).catch(() => {});
+
+  pushActivityAndNotification({
+    actor,
+    action: 'menandai konten Sudah Tayang (Publikasi)',
+    target: item.title,
+    notifType: 'publish',
+    notifIcon: '📡',
+    notifTitle: 'Konten Resmi Dipublikasikan!',
+    notifBody: `"${item.title}" telah ditandai Sudah Tayang oleh ${actor?.name || 'Ketua Tim'}${item.livePostUrl ? ` · ${item.livePostUrl}` : ''}.`,
+    notifRoute: 'Alur produksi',
+    targetRole: 'all',
+  });
+
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return { ok: true, item };
 }
 
 export function createContentItem({
@@ -1746,10 +2400,18 @@ export function createContentItem({
 export function approveScheduleProposal(id) {
   const item = contentItems.find(c => c.id === id);
   if (!item) return null;
+  normalizeContentItem(item);
   const actor = getCurrentUser();
   const nextStatus = computeAutoInitialStatus(item.assignedTeam, false);
   item.status = nextStatus;
   item.isOverdue = false;
+
+  const firstDef = TEAM_ROLE_DEFS.find(d => item.assignedTeam?.[d.key]?.enabled);
+  if (firstDef) {
+    item.assignedTeam[firstDef.key].status = 'todo';
+    item.assignedTeam[firstDef.key].done = false;
+  }
+
   pushActivityAndNotification({
     actor,
     action: `menyetujui jadwal pengajuan → ${nextStatus}`,
@@ -1758,7 +2420,8 @@ export function approveScheduleProposal(id) {
     notifIcon: '✅',
     notifTitle: 'Pengajuan jadwal di-ACC Ketua Tim',
     notifBody: `${actor?.name || 'Ketua Tim'} menyetujui "${item.title}". Sekarang aktif di tahap ${nextStatus}.`,
-    notifRoute: 'Kalender konten',
+    notifRoute: 'Alur produksi',
+    targetRole: firstDef?.role || 'all',
   });
   syncDerivedArrays();
   saveWorkspaceState();

@@ -1,12 +1,26 @@
 /**
- * Aset & File — Yayasan Motivator Qur'an Fase 3–5
- * Menampilkan tautan Raw Footage Google Drive, Output Hasil Editan dari konten aktif, dan berkas dummy
+ * Aset & File — Yayasan Motivator Qur'an (Terhubung IndexedDB: studioflow_media_db)
+ * - Menyimpan file video, gambar/desain, dan audio/backsound berkapasitas besar di IndexedDB
+ * - Sinkron otomatis dengan media tugas yang mendapat ACC Ketua Tim di Alur Produksi
+ * - Pemutar pratinjau langsung (<video>, <audio>, <img>) + tombol Unduh di dalam web
  */
 
-import { assetsData, contentItems } from '../data/mockData.js';
+import {
+  assetsData,
+  contentItems,
+  getCurrentUser,
+  registerApprovedMediaAsset,
+} from '../data/mockData.js';
+import {
+  saveMediaFile,
+  listMediaFiles,
+  getMediaObjectUrl,
+  downloadMediaBlob,
+  deleteMediaFile,
+} from '../utils/mediaDb.js';
 import { escapeHtml, isValidHttpUrl, normalizePlatformClass } from '../utils/helpers.js';
 
-const TYPES = ['Semua', 'Desain', 'Video', 'Gambar', 'Dokumen', 'Audio'];
+const TYPES = ['Semua', 'Video', 'Gambar / Desain', 'Audio / Backsound', 'Dokumen'];
 
 let assetState = {
   filterType: 'Semua',
@@ -15,24 +29,37 @@ let assetState = {
 };
 
 const TYPE_ICONS = {
-  'Desain':   '🎨',
-  'Video':    '🎬',
-  'Gambar':   '🖼',
-  'Dokumen':  '📄',
-  'Audio':    '🎵',
+  'Video':             '🎬',
+  'Gambar / Desain':   '🎨',
+  'Audio / Backsound': '🎵',
+  'Desain':            '🎨',
+  'Gambar':            '🖼',
+  'Audio':             '🎵',
+  'Dokumen':           '📄',
 };
 
 const TYPE_CLASSES = {
-  'Desain':   'tag-desain',
-  'Video':    'tag-video',
-  'Gambar':   'tag-gambar',
-  'Dokumen':  'tag-dokumen',
-  'Audio':    'tag-audio',
+  'Video':             'tag-video',
+  'Gambar / Desain':   'tag-desain',
+  'Audio / Backsound': 'tag-audio',
+  'Desain':            'tag-desain',
+  'Gambar':            'tag-gambar',
+  'Audio':             'tag-audio',
+  'Dokumen':           'tag-dokumen',
 };
+
+function normalizeCategoryBucket(rawType) {
+  const t = String(rawType || '');
+  if (t === 'Video') return 'Video';
+  if (t === 'Gambar / Desain' || t === 'Desain' || t === 'Gambar') return 'Gambar / Desain';
+  if (t === 'Audio / Backsound' || t === 'Audio') return 'Audio / Backsound';
+  return 'Dokumen';
+}
 
 function applyAssetFilters(items) {
   return items.filter(item => {
-    const okT = assetState.filterType === 'Semua' || item.type === assetState.filterType;
+    const bucket = normalizeCategoryBucket(item.type || item.tag);
+    const okT = assetState.filterType === 'Semua' || bucket === assetState.filterType;
     const okQ = !assetState.searchQuery ||
       item.name.toLowerCase().includes(assetState.searchQuery) ||
       item.project.toLowerCase().includes(assetState.searchQuery);
@@ -41,15 +68,17 @@ function applyAssetFilters(items) {
 }
 
 function renderLinkedContentLinks() {
-  const linked = contentItems.filter(c => isValidHttpUrl(c.rawFootageUrl) || isValidHttpUrl(c.outputUrl));
+  const linked = contentItems.filter(c =>
+    isValidHttpUrl(c.rawFootageUrl) || isValidHttpUrl(c.outputUrl) || isValidHttpUrl(c.livePostUrl)
+  );
   if (linked.length === 0) return '';
 
   return `
     <div class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2>Tautan Raw Footage & Hasil Editan Konten</h2>
-          <p>Sinkron otomatis dari tautan Google Drive (Ketua Tim) & Output URL (Editor) di sesi lokal</p>
+          <h2>Tautan Raw Footage &amp; Hasil Editan Konten</h2>
+          <p>Sinkron otomatis dari tautan Google Drive, Output Hasil Edit/Desain, &amp; Link Postingan Live di sesi lokal</p>
         </div>
         <span class="demo-badge">${linked.length} KONTEN</span>
       </div>
@@ -69,9 +98,14 @@ function renderLinkedContentLinks() {
               ` : `<span class="cl-muted">📁 Raw Footage: belum dilampirkan</span>`}
               ${isValidHttpUrl(item.outputUrl) ? `
                 <a href="${escapeHtml(item.outputUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">
-                  🎬 Hasil Editan (Output URL) ↗
+                  🎬 Hasil Editan / Desain ↗
                 </a>
-              ` : `<span class="cl-muted">🎬 Output: menunggu proses Editor</span>`}
+              ` : `<span class="cl-muted">🎬 Output: menunggu proses produksi</span>`}
+              ${isValidHttpUrl(item.livePostUrl) ? `
+                <a href="${escapeHtml(item.livePostUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link" style="color:#6EE7B7;">
+                  📡 Postingan Live ↗
+                </a>
+              ` : ''}
             </div>
           </div>
         `).join('')}
@@ -81,39 +115,49 @@ function renderLinkedContentLinks() {
 }
 
 function renderAssetListRow(item) {
+  const bucket = normalizeCategoryBucket(item.type || item.tag);
   return `
     <div class="asset-list-row">
       <div class="asset-name-cell">
-        <span class="asset-type-icon" aria-hidden="true">${TYPE_ICONS[item.type] || '📁'}</span>
+        <span class="asset-type-icon" aria-hidden="true">${TYPE_ICONS[bucket] || '📁'}</span>
         <div style="min-width:0;">
-          <strong>${escapeHtml(item.name)}</strong>
+          <strong>
+            ${escapeHtml(item.name)}
+            ${item.mediaId ? `<span class="asset-idb-pill">IndexedDB</span>` : ''}
+          </strong>
           <div class="asset-project-label">${escapeHtml(item.project)}</div>
         </div>
       </div>
-      <div class="asset-col-type"><span class="asset-tag ${TYPE_CLASSES[item.tag] || ''}">${escapeHtml(item.tag)}</span></div>
+      <div class="asset-col-type"><span class="asset-tag ${TYPE_CLASSES[bucket] || ''}">${escapeHtml(bucket)}</span></div>
       <div class="cl-muted asset-col-size">${escapeHtml(item.size)}</div>
       <div class="assignee asset-col-uploader">
         <span class="mini-avatar">${escapeHtml(item.initials)}</span>
         <span class="cl-muted">${escapeHtml(item.uploader)}</span>
       </div>
       <div class="cl-muted asset-col-date">${escapeHtml(item.date)}</div>
-      <div class="asset-col-action" style="display:flex;gap:6px;">
-        <button type="button" class="btn-secondary asset-link-btn" style="padding:5px 10px;font-size:11px;" data-ast-id="${escapeHtml(item.id)}" aria-label="Buka ${escapeHtml(item.name)}">
-          Buka ↗
+      <div class="asset-col-action" style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn-secondary asset-link-btn" style="padding:5px 10px;font-size:11px;height:auto;" data-ast-id="${escapeHtml(item.id)}" aria-label="Buka ${escapeHtml(item.name)}">
+          ${item.mediaId ? '▶ Pratinjau' : 'Buka ↗'}
         </button>
+        ${item.mediaId ? `
+          <button type="button" class="btn-secondary asset-dl-btn" style="padding:5px 9px;font-size:11px;height:auto;" data-dl-media="${escapeHtml(item.mediaId)}" data-dl-name="${escapeHtml(item.name)}">
+            ⬇
+          </button>
+        ` : ''}
       </div>
     </div>
   `;
 }
 
 function renderAssetGridCard(item) {
+  const bucket = normalizeCategoryBucket(item.type || item.tag);
   return `
     <div class="asset-grid-card">
-      <div class="asset-grid-icon" aria-hidden="true">${TYPE_ICONS[item.type] || '📁'}</div>
+      <div class="asset-grid-icon" aria-hidden="true">${TYPE_ICONS[bucket] || '📁'}</div>
       <div class="asset-grid-name">${escapeHtml(item.name)}</div>
       <div class="asset-project-label" style="margin-top:0;">${escapeHtml(item.project)}</div>
       <div class="asset-grid-meta">
-        <span class="asset-tag ${TYPE_CLASSES[item.tag] || ''}">${escapeHtml(item.tag)}</span>
+        <span class="asset-tag ${TYPE_CLASSES[bucket] || ''}">${escapeHtml(bucket)}</span>
         <span class="cl-muted" style="font-size:10px;">${escapeHtml(item.size)}</span>
       </div>
       <div class="asset-grid-footer">
@@ -121,7 +165,9 @@ function renderAssetGridCard(item) {
           <span class="mini-avatar" style="width:20px;height:20px;font-size:9px;">${escapeHtml(item.initials)}</span>
           <span class="cl-muted" style="font-size:10px;">${escapeHtml(item.uploader.split(' ')[0])}</span>
         </span>
-        <button type="button" class="btn-secondary asset-link-btn" style="padding:4px 8px;font-size:10px;" data-ast-id="${escapeHtml(item.id)}" aria-label="Buka ${escapeHtml(item.name)}">↗</button>
+        <button type="button" class="btn-secondary asset-link-btn" style="padding:4px 8px;font-size:10px;height:auto;" data-ast-id="${escapeHtml(item.id)}" aria-label="Buka ${escapeHtml(item.name)}">
+          ${item.mediaId ? '▶' : '↗'}
+        </button>
       </div>
     </div>
   `;
@@ -130,28 +176,93 @@ function renderAssetGridCard(item) {
 function renderAssetDisplay(filtered) {
   if (assetState.viewMode === 'list') {
     return `
-      <div class="asset-list-head">
-        <span>NAMA FILE</span>
-        <span>TIPE</span>
-        <span>UKURAN</span>
-        <span>DIUNGGAH OLEH</span>
-        <span>TANGGAL</span>
-        <span>AKSI</span>
+      <div class="table-scroll-wrap">
+        <div class="asset-list-head">
+          <span>NAMA FILE</span>
+          <span>KATEGORI</span>
+          <span>UKURAN</span>
+          <span>DIUNGGAH OLEH</span>
+          <span>TANGGAL</span>
+          <span>AKSI</span>
+        </div>
+        ${filtered.length > 0
+          ? filtered.map(renderAssetListRow).join('')
+          : '<div class="cal-empty-state">Tidak ada aset yang cocok dengan filter ini.</div>'
+        }
       </div>
-      ${filtered.length > 0
-        ? filtered.map(renderAssetListRow).join('')
-        : '<div class="cal-empty-state">Tidak ada aset yang cocok.</div>'
-      }
     `;
   }
   return `
     <div class="asset-grid">
       ${filtered.length > 0
         ? filtered.map(renderAssetGridCard).join('')
-        : '<div class="cal-empty-state">Tidak ada aset yang cocok.</div>'
+        : '<div class="cal-empty-state">Tidak ada aset yang cocok dengan filter ini.</div>'
       }
     </div>
   `;
+}
+
+async function openMediaPreviewModal(item, renderApp, showToast) {
+  const modalContainer = document.querySelector('#modal-container');
+  if (!modalContainer || !item?.mediaId) return;
+
+  const url = await getMediaObjectUrl(item.mediaId);
+  const bucket = normalizeCategoryBucket(item.type || item.tag);
+
+  let playerHtml = `<div class="cal-empty-state">File media tidak ditemukan di IndexedDB browser ini.</div>`;
+  if (url) {
+    if (bucket === 'Audio / Backsound') {
+      playerHtml = `<audio controls autoplay src="${url}" style="width:100%;margin:12px 0;"></audio>`;
+    } else if (bucket === 'Gambar / Desain') {
+      playerHtml = `<img src="${url}" alt="${escapeHtml(item.name)}" class="wf-media-img-preview" style="max-height:420px;margin:8px auto;" />`;
+    } else {
+      playerHtml = `<video controls playsinline src="${url}" class="wf-media-video-preview" style="max-height:420px;margin:8px auto;"></video>`;
+    }
+  }
+
+  modalContainer.innerHTML = `
+    <div class="modal-backdrop" id="asset-preview-backdrop" role="dialog" aria-modal="true" aria-labelledby="asset-preview-title">
+      <div class="panel modal-card" style="width:min(680px,100%);">
+        <button type="button" class="modal-close-btn" id="close-asset-preview" aria-label="Tutup pratinjau">✕</button>
+        <span class="eyebrow">PRATINJAU MEDIA · INDEXEDDB (${escapeHtml(bucket.toUpperCase())})</span>
+        <h2 id="asset-preview-title" style="font-size:18px;margin:6px 0 4px;">${escapeHtml(item.name)}</h2>
+        <p style="font-size:12px;color:var(--color-ink-secondary);margin-bottom:12px;">
+          Proyek: <strong>${escapeHtml(item.project)}</strong> · ${escapeHtml(item.size)} · Diunggah oleh ${escapeHtml(item.uploader)}
+        </p>
+
+        <div class="wf-media-player-card">${playerHtml}</div>
+
+        <div class="modal-footer wf-footer-between" style="margin-top:16px;">
+          <button type="button" id="btn-preview-del" class="btn-delete-soft">🗑 Hapus File</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="btn-preview-dl" class="btn-primary">⬇ Unduh File</button>
+            <button type="button" id="btn-preview-close" class="btn-secondary">Tutup</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const close = () => { modalContainer.innerHTML = ''; };
+  document.querySelector('#close-asset-preview')?.addEventListener('click', close);
+  document.querySelector('#btn-preview-close')?.addEventListener('click', close);
+  document.querySelector('#asset-preview-backdrop')?.addEventListener('click', (e) => {
+    if (e.target.id === 'asset-preview-backdrop') close();
+  });
+
+  document.querySelector('#btn-preview-dl')?.addEventListener('click', async () => {
+    const res = await downloadMediaBlob(item.mediaId, item.name);
+    showToast(res.ok ? `Mengunduh "${res.name}"...` : 'Gagal mengunduh file dari IndexedDB.');
+  });
+
+  document.querySelector('#btn-preview-del')?.addEventListener('click', async () => {
+    await deleteMediaFile(item.mediaId);
+    const idx = assetsData.findIndex(a => a.id === item.id);
+    if (idx !== -1) assetsData.splice(idx, 1);
+    close();
+    showToast(`File "${item.name}" dihapus dari IndexedDB & Aset & File.`);
+    renderApp();
+  });
 }
 
 export function renderAssets() {
@@ -161,11 +272,19 @@ export function renderAssets() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / ASET & FILE</div>
-        <h1>Aset & File</h1>
-        <p id="asset-count-info">Tautan Google Drive produksi & berkas template dummy · ${filtered.length} dari ${total} file</p>
+        <div class="eyebrow">WORKSPACE / ASET &amp; FILE (INDEXEDDB)</div>
+        <h1>Aset &amp; File</h1>
+        <p id="asset-count-info">Penyimpanan media berkapasitas besar (<code>studioflow_media_db</code>) &amp; sinkronisasi otomatis hasil ACC · ${filtered.length} dari ${total} file</p>
       </div>
-      <button type="button" class="btn-primary" id="btn-asset-upload"><span>＋</span> Unggah (Demo)</button>
+      <div>
+        <input
+          type="file"
+          id="asset-upload-input"
+          class="wf-file-hidden"
+          accept="video/*,image/*,audio/*,.mp4,.mov,.jpg,.jpeg,.png,.webp,.mp3,.wav"
+        />
+        <button type="button" class="btn-primary" id="btn-asset-upload"><span>＋</span> Unggah Media (IndexedDB)</button>
+      </div>
     </div>
 
     ${renderLinkedContentLinks()}
@@ -187,8 +306,8 @@ export function renderAssets() {
         <div class="filter-pills" id="asset-type-filter">
           ${TYPES.map(t => `
             <button type="button" class="filter-pill ${t === assetState.filterType ? 'active' : ''}"
-              data-asset-filter="${t}" aria-label="Filter ${t}">
-              ${t !== 'Semua' ? TYPE_ICONS[t] + ' ' : ''}${t}
+              data-asset-filter="${escapeHtml(t)}" aria-label="Filter ${escapeHtml(t)}">
+              ${t !== 'Semua' ? `${TYPE_ICONS[t] || ''} ` : ''}${escapeHtml(t)}
             </button>
           `).join('')}
         </div>
@@ -207,26 +326,65 @@ export function renderAssets() {
     <div class="demo-banner">
       <span class="demo-banner-icon">✳</span>
       <div class="demo-banner-content">
-        <strong>Aset & File — Simulasi Lokal</strong>
-        <p>Tautan Google Drive/Output dapat diisi di ruang kerja tugas/konten. Berkas di bawah adalah placeholder demo tanpa unggah server.</p>
+        <strong>Penyimpanan Media IndexedDB (<code>studioflow_media_db</code>)</strong>
+        <p>Video, gambar/desain, dan audio/backsound yang diunggah di sini maupun yang mendapat ACC Ketua Tim di Alur Produksi tersimpan lokal di IndexedDB browser dengan pemutar pratinjau langsung.</p>
       </div>
-      <span class="demo-badge">SIMULASI</span>
+      <span class="demo-badge">INDEXEDDB</span>
     </div>
   `;
 }
 
-function attachAssetDisplayEvents(showToast) {
+function attachAssetDisplayEvents(renderApp, showToast) {
   document.querySelectorAll('.asset-link-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       const id   = btn.dataset.astId;
       const item = assetsData.find(a => a.id === id);
       if (!item) return;
-      showToast(`"${item.name}" — tautan placeholder. Akses file nyata memerlukan storage backend.`);
+      if (item.mediaId) {
+        openMediaPreviewModal(item, renderApp, showToast);
+      } else if (isValidHttpUrl(item.url)) {
+        window.open(item.url, '_blank', 'noopener,noreferrer');
+      } else {
+        showToast(`"${item.name}" — berkas contoh bawaan. Unggah file nyata via tombol "Unggah Media (IndexedDB)" untuk pratinjau video/audio/gambar.`);
+      }
+    });
+  });
+
+  document.querySelectorAll('.asset-dl-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const res = await downloadMediaBlob(btn.dataset.dlMedia, btn.dataset.dlName);
+      showToast(res.ok ? `Mengunduh "${res.name}"...` : 'Gagal mengunduh file.');
     });
   });
 }
 
 export function attachAssetsEvents(renderApp, showToast) {
+  // Sinkronkan aset IndexedDB yang sudah approved jika belum terdaftar di assetsData
+  listMediaFiles({ approvedOnly: true }).then((idbList) => {
+    let added = false;
+    idbList.forEach(rec => {
+      if (!assetsData.some(a => a.mediaId === rec.id)) {
+        registerApprovedMediaAsset({
+          mediaId: rec.id,
+          name: rec.name,
+          category: rec.category,
+          sizeLabel: rec.sizeLabel,
+          project: rec.contentTitle,
+          uploader: rec.uploader,
+          uploaderInitials: rec.uploaderInitials,
+        });
+        added = true;
+      }
+    });
+    if (added) {
+      const panelEl = document.querySelector('#asset-display-panel');
+      if (panelEl) {
+        panelEl.innerHTML = renderAssetDisplay(applyAssetFilters(assetsData));
+        attachAssetDisplayEvents(renderApp, showToast);
+      }
+    }
+  }).catch(() => {});
+
   document.querySelectorAll('[data-asset-filter]').forEach(btn => {
     btn.addEventListener('click', () => {
       assetState.filterType = btn.dataset.assetFilter;
@@ -247,13 +405,44 @@ export function attachAssetsEvents(renderApp, showToast) {
     const panelEl = document.querySelector('#asset-display-panel');
     const countEl = document.querySelector('#asset-count-info');
     if (panelEl) panelEl.innerHTML = renderAssetDisplay(filtered);
-    if (countEl) countEl.textContent = `Tautan Google Drive produksi & berkas template dummy · ${filtered.length} dari ${assetsData.length} file`;
-    attachAssetDisplayEvents(showToast);
+    if (countEl) countEl.innerHTML = `Penyimpanan media berkapasitas besar (<code>studioflow_media_db</code>) · ${filtered.length} dari ${assetsData.length} file`;
+    attachAssetDisplayEvents(renderApp, showToast);
   });
 
-  attachAssetDisplayEvents(showToast);
+  attachAssetDisplayEvents(renderApp, showToast);
 
-  document.querySelector('#btn-asset-upload')?.addEventListener('click', () => {
-    showToast('Unggah file: simulasi UI saja. Penyimpanan nyata memerlukan backend storage.');
+  const uploadBtn = document.querySelector('#btn-asset-upload');
+  const uploadInput = document.querySelector('#asset-upload-input');
+
+  uploadBtn?.addEventListener('click', () => {
+    uploadInput?.click();
+  });
+
+  uploadInput?.addEventListener('change', async () => {
+    const file = uploadInput.files?.[0];
+    if (!file) return;
+    const user = getCurrentUser();
+    const saved = await saveMediaFile({
+      file,
+      contentId: '',
+      contentTitle: 'Upload Aset Langsung',
+      roleKey: 'direct',
+      uploader: user?.name || 'Tim Kreatif',
+      uploaderInitials: user?.avatar || 'TK',
+      approved: true,
+    });
+    if (saved) {
+      registerApprovedMediaAsset({
+        mediaId: saved.id,
+        name: saved.name,
+        category: saved.category,
+        sizeLabel: saved.sizeLabel,
+        project: 'Upload Aset Langsung',
+        uploader: saved.uploader,
+        uploaderInitials: saved.uploaderInitials,
+      });
+      showToast(`"${saved.name}" (${saved.sizeLabel}) berhasil disimpan ke IndexedDB kategori ${saved.category}!`);
+      renderApp();
+    }
   });
 }
