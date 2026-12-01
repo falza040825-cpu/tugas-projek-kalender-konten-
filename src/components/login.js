@@ -220,6 +220,8 @@ export function renderLogin(tabOverride = null) {
       <!-- Ambient Blur Backdrop behind Popped-Out Screen in Focus Mode (z-index: 40) -->
       <div id="screen-focus-backdrop" class="screen-focus-backdrop" aria-hidden="true"></div>
 
+      <!-- Fixed Desktop Stage Wrapper (1160x680 centered on mobile/tablet; full-bleed on desktop) -->
+      <div class="desk-stage-canvas">
       <!-- Main Scene sitting directly on top of the Wooden Desk -->
       <div class="desk-scene">
         <!-- LEFT: Tall Architect Dual-Arm Desk Lamp (Overhead Front Lighting) -->
@@ -718,6 +720,7 @@ export function renderLogin(tabOverride = null) {
         <div class="wooden-desk-light-pool"></div>
         <div class="wooden-desk-edge"></div>
       </div>
+      </div>
     </div>
   `;
 }
@@ -754,50 +757,51 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     colorPillBtn?.setAttribute('aria-label', `Warna cahaya aktif: ${theme.name}. Klik untuk ganti warna.`);
   };
 
-  const sceneEl = document.querySelector('.desk-scene');
+  const STAGE_NATIVE_W = 1160;
+  const STAGE_NATIVE_H = 680;
+  let initialViewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  let initialViewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+  let currentBaseScale = 1;
 
-  const syncResponsiveDeskScale = () => {
+  const syncResponsiveDeskScale = (forceRefreshHeight = false) => {
     if (!stageEl || typeof window === 'undefined') return;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const NATIVE_W = 1150;
-    const NATIVE_H = 685;
 
-    // Mobile (< 768px): Mode kartu 1-kolom vertikal penuh tanpa transform scale / tanpa kunci layar
-    if (vw < 768) {
-      stageEl.style.setProperty('--desk-scale', '1');
-      stageEl.style.setProperty('--mobile-desk-lift', '0px');
-      authUiState.lampOn = true;
-      authUiState.laptopOpen = true;
-      authUiState.screenAwake = true;
-      stageEl.classList.add('is-lit', 'is-laptop-open', 'is-screen-awake');
-      stageEl.classList.remove('is-dark', 'is-screen-focused');
-      stageEl.setAttribute('data-lamp-on', 'true');
-      stageEl.setAttribute('data-laptop-open', 'true');
-      stageEl.setAttribute('data-screen-focused', 'false');
-      lidEl?.setAttribute('aria-hidden', 'false');
-      return;
+    // Hanya perbarui dimensi acuan jika lebar layar benar-benar berubah (rotasi / resize desktop)
+    // atau saat tinggi layar bertambah (keyboard ditutup). Ketika keyboard HP muncul (hanya vh menyusut),
+    // pertahankan ukuran awal agar panggung tidak mendadak menyusut atau bergeser keluar layar.
+    if (Math.abs(vw - initialViewportW) > 10 || forceRefreshHeight) {
+      initialViewportW = vw;
+      initialViewportH = vh;
+    } else if (vh > initialViewportH) {
+      initialViewportH = vh;
     }
 
-    // Tablet (768px – 1160px): Skalakan adegan meja 2-kolom secara proporsional
-    if (vw <= 1160) {
-      const scaleW = Math.max(0.55, (vw - 16) / NATIVE_W);
-      const scaleH = Math.max(0.55, (vh - 36) / NATIVE_H);
-      const deskScale = Math.min(1, scaleW, scaleH);
-      const scaledH = NATIVE_H * deskScale;
-      const liftPx = vh > scaledH + 80
-        ? Math.round(Math.min(vh * 0.24, (vh - scaledH) * 0.42))
-        : 0;
-
-      stageEl.style.setProperty('--desk-scale', deskScale.toFixed(4));
-      stageEl.style.setProperty('--mobile-desk-lift', `${liftPx}px`);
+    if (initialViewportW <= STAGE_NATIVE_W) {
+      const baseScale = Math.min(
+        1,
+        Math.max(0.22, Math.min((initialViewportW - 16) / STAGE_NATIVE_W, (initialViewportH - 24) / STAGE_NATIVE_H))
+      );
+      currentBaseScale = baseScale;
+      stageEl.style.setProperty('--desk-scale', baseScale.toFixed(4));
+      stageEl.style.setProperty('--mobile-desk-lift', '0px');
+      if (!authUiState.screenFocused) {
+        stageEl.style.setProperty('--mobile-focus-scale', baseScale.toFixed(4));
+        stageEl.style.setProperty('--mobile-focus-tx', '0px');
+        stageEl.style.setProperty('--mobile-focus-ty', '0px');
+      }
     } else {
+      currentBaseScale = 1;
       stageEl.style.setProperty('--desk-scale', '1');
       stageEl.style.setProperty('--mobile-desk-lift', '0px');
+      stageEl.style.setProperty('--mobile-focus-scale', '1');
+      stageEl.style.setProperty('--mobile-focus-tx', '0px');
+      stageEl.style.setProperty('--mobile-focus-ty', '0px');
     }
   };
 
-  syncResponsiveDeskScale();
+  syncResponsiveDeskScale(true);
 
   const enterScreenFocusMode = () => {
     if (!authUiState.screenAwake || !authUiState.laptopOpen || authUiState.screenFocused) return;
@@ -806,39 +810,30 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
-    // Mobile (< 768px): Jangan aktifkan zoom/translate agar form 1-kolom tetap stabil & bisa di-scroll saat keyboard terbuka
-    if (vw < 768) return;
+    // Mobile & Tablet (<= 1160px): Fokus halus maksimal 1.15x dari baseScale, tepat terpusat tanpa memotong sisi kiri/kanan
+    if (initialViewportW <= STAGE_NATIVE_W) {
+      const subtleScale = Math.min(1, currentBaseScale * 1.15);
+      const safeTx = 0;
+      const safeTy = 0;
 
-    // Tablet (768px – 980px): Zoom-in halus ke layar laptop 2-kolom
-    if (vw <= 980) {
-      const NATIVE_LAPTOP_W = 740;
-      const NATIVE_LAPTOP_H = 490;
-      const focusScale = Math.min(
-        0.96,
-        Math.max(0.36, Math.min((vw * 0.94) / NATIVE_LAPTOP_W, (vh * 0.56) / NATIVE_LAPTOP_H))
-      );
-
-      // Pusatkan area layar laptop (kolom kanan pada .desk-scene 1150px) ke tengah viewport
-      let offsetFromSceneCenter = 186;
-      if (sceneEl && lidEl) {
-        const sRect = sceneEl.getBoundingClientRect();
-        const lRect = lidEl.getBoundingClientRect();
-        const curScale = parseFloat(stageEl.style.getPropertyValue('--desk-scale')) || 1;
-        if (sRect.width > 0 && lRect.width > 0 && curScale > 0) {
-          offsetFromSceneCenter = ((lRect.left + lRect.width / 2) - (sRect.left + sRect.width / 2)) / curScale;
-        }
-      }
-
-      const focusTx = Math.round(-offsetFromSceneCenter * focusScale);
-      const focusTy = Math.round(Math.min(-8, -(vh * 0.04)));
-
-      stageEl.style.setProperty('--mobile-focus-scale', focusScale.toFixed(4));
-      stageEl.style.setProperty('--mobile-focus-tx', `${focusTx}px`);
-      stageEl.style.setProperty('--mobile-focus-ty', `${focusTy}px`);
+      stageEl.style.setProperty('--mobile-focus-scale', subtleScale.toFixed(4));
+      stageEl.style.setProperty('--mobile-focus-tx', `${safeTx}px`);
+      stageEl.style.setProperty('--mobile-focus-ty', `${safeTy}px`);
 
       authUiState.screenFocused = true;
       stageEl.classList.add('is-screen-focused');
       stageEl.setAttribute('data-screen-focused', 'true');
+
+      // Kunci scroll wrapper agar Safari/Chrome mobile tidak menggeser stage keluar batas kiri saat keyboard muncul
+      stageEl.scrollLeft = 0;
+      stageEl.scrollTop = 0;
+      setTimeout(() => {
+        if (stageEl) {
+          stageEl.scrollLeft = 0;
+          stageEl.scrollTop = 0;
+        }
+        try { window.scrollTo(0, 0); } catch {}
+      }, 60);
       return;
     }
 
@@ -1001,7 +996,7 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
   });
 
   slidingContainer?.addEventListener('focusout', () => {
-    if (typeof window === 'undefined' || window.innerWidth > 980) return;
+    if (initialViewportW > STAGE_NATIVE_W) return;
     if (!authUiState.screenFocused) return;
     if (mobileBlurTimer) clearTimeout(mobileBlurTimer);
     mobileBlurTimer = setTimeout(() => {
@@ -1098,8 +1093,10 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
   };
 
   const handleWindowResize = () => {
-    syncResponsiveDeskScale();
-    if (authUiState.screenFocused && typeof window !== 'undefined' && window.innerWidth <= 980) {
+    const prevW = initialViewportW;
+    syncResponsiveDeskScale(false);
+    // Hanya hitung ulang fokus saat lebar layar benar-benar berubah (bukan saat keyboard muncul)
+    if (authUiState.screenFocused && initialViewportW <= STAGE_NATIVE_W && Math.abs(initialViewportW - prevW) > 10) {
       authUiState.screenFocused = false;
       enterScreenFocusMode();
     }

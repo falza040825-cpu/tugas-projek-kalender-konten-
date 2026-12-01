@@ -2910,6 +2910,17 @@ button.role-badge-pill:hover {
   pointer-events: auto;
 }
 
+/* Fixed Desktop Stage Wrapper (Desktop > 1160px: full-bleed transparent flex; Mobile/Tablet <= 1160px: exact 1160x680 centered stage) */
+.desk-stage-canvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+}
+
 /* Main Desk Scene Sitting Directly on Top of Wooden Desk (No z-index so focused screen pops above z-index: 40 backdrop!) */
 .desk-scene {
   position: relative;
@@ -3905,8 +3916,8 @@ button.role-badge-pill:hover {
   color: rgba(255, 255, 255, 0.72);
 }
 
-/* ── Crisp Vector Scale-Up in Screen Focus Mode (Desktop > 980px; Mobile zooms .desk-scene cleanly) ── */
-@media (min-width: 981px) {
+/* ── Crisp Vector Scale-Up in Screen Focus Mode (Desktop > 1160px; Mobile/Tablet zooms .desk-stage-canvas smoothly) ── */
+@media (min-width: 1161px) {
   .desk-login-stage.is-screen-focused .sliding-form-pane {
     padding: 30px 34px 24px;
   }
@@ -4273,318 +4284,83 @@ button.role-badge-pill:hover {
   }
 }
 
-/* ── Tablet Scaling (768px – 1160px): Keep 2-Column Desk Scene Fitted Cleanly ── */
-@media (min-width: 768px) and (max-width: 1160px) {
+/* ── Fixed Desktop Stage (1160px x 680px) Centered Proportionally on Mobile & Tablet (<= 1160px) ── */
+@media (max-width: 1160px) {
   .desk-login-stage {
-    min-height: 100dvh;
-    height: auto;
-    width: 100%;
+    position: relative;
+    width: 100vw;
     max-width: 100vw;
-    overflow-x: hidden;
-    overflow-y: auto;
+    height: 100dvh;
+    min-height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 0;
+  }
+
+  .desk-stage-canvas {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 1160px;
+    height: 680px;
+    flex-shrink: 0;
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
     align-items: center;
-    padding-bottom: var(--mobile-desk-lift);
+    transform-origin: center center;
+    transform: translate3d(-50%, -50%, 0) scale(var(--desk-scale));
+    transition: transform 0.25s ease;
+    will-change: transform;
   }
 
   .desk-scene {
-    width: 1150px;
-    max-width: none;
+    width: 1160px;
+    max-width: 1160px;
     flex-shrink: 0;
     grid-template-columns: 330px minmax(0, 1fr);
     align-items: end;
     gap: 14px;
     padding: 16px 28px 54px;
-    transform: scale(var(--desk-scale));
-    transform-origin: center bottom;
-    transition: transform 0.48s cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: transform;
   }
 
   .wooden-desk-surface {
-    height: calc(var(--mobile-desk-lift) + (126px * var(--desk-scale)));
-    transition: opacity 0.42s ease;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 130px;
+    border-radius: 18px;
   }
 
-  .wooden-desk-edge {
-    top: calc(68px * var(--desk-scale));
-  }
-}
-
-@media (min-width: 768px) and (max-width: 980px) {
-  .desk-login-stage.is-laptop-open.is-screen-focused .desk-scene {
-    transform: translate3d(var(--mobile-focus-tx), var(--mobile-focus-ty), 0) scale(var(--mobile-focus-scale));
+  /* Fokus halus maksimal 1.15x baseScale saat input diklik di HP tanpa memotong sisi kiri/kanan */
+  .desk-login-stage.is-laptop-open.is-screen-focused .desk-stage-canvas {
+    transform: translate3d(-50%, -50%, 0) translate3d(var(--mobile-focus-tx), var(--mobile-focus-ty), 0) scale(var(--mobile-focus-scale));
     z-index: 50;
   }
 
+  /* Pertahankan geometri laptop 2-kolom utuh di dalam panggung 1160x680 */
   .desk-login-stage.is-laptop-open.is-screen-focused .laptop-lid-pivot {
-    width: 100%;
-    transform: perspective(1500px) rotateX(0deg);
+    width: min(680px, 94%);
+    transform: perspective(1400px) rotateX(0deg);
     z-index: 10;
   }
 
   .desk-login-stage.is-laptop-open.is-screen-focused .laptop-screen-power {
+    min-height: 410px;
     height: auto;
-    min-height: 416px;
   }
 
   .desk-login-stage.is-screen-focused .screen-focus-backdrop {
-    opacity: 0.72;
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-  }
-
-  .desk-login-stage.is-screen-focused .desk-lamp-slot {
-    opacity: 0.32;
-    transition: opacity 0.35s ease;
+    opacity: 0.45;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
   }
 
   .desk-login-stage.is-screen-focused .screen-focus-exit-hint {
     display: none;
-  }
-
-  .slide-mobile-switch {
-    display: none !important;
-  }
-}
-
-/* ── Mobile Portrait & Compact Screens (< 768px): Full-Width Single-Column Scrollable Login ── */
-@media (max-width: 767px) {
-  .desk-login-stage {
-    min-height: 100dvh;
-    height: auto;
-    width: 100%;
-    max-width: 100vw;
-    overflow-x: hidden;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 24px 16px;
-  }
-
-  .desk-room-glow {
-    opacity: 0.75;
-  }
-
-  .desk-lamp-slot,
-  .wooden-desk-surface,
-  .laptop-base-chassis,
-  .laptop-webcam-bar,
-  .laptop-lid-back,
-  .laptop-screen-aura,
-  .screen-focus-backdrop,
-  .screen-focus-exit-hint {
-    display: none !important;
-  }
-
-  .desk-scene {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    max-width: 56rem;
-    padding: 0;
-    gap: 0;
-    transform: none !important;
-  }
-
-  .desk-laptop-slot {
-    width: 100%;
-    max-width: 440px;
-    padding: 0;
-    margin: 0 auto;
-    display: flex;
-    justify-content: center;
-  }
-
-  .laptop-3d-stage {
-    width: 100%;
-    max-width: 100%;
-    margin: 0;
-    padding: 0;
-  }
-
-  .laptop-lid-pivot,
-  .desk-login-stage.is-laptop-open .laptop-lid-pivot,
-  .desk-login-stage.is-laptop-open.is-screen-focused .laptop-lid-pivot,
-  .desk-login-stage:not(.is-laptop-open) .laptop-lid-pivot {
-    width: 100% !important;
-    opacity: 1 !important;
-    pointer-events: auto !important;
-    transform: none !important;
-    transform-style: flat !important;
-    z-index: 5;
-  }
-
-  .laptop-lid-front {
-    padding: 0;
-    border-radius: 20px;
-    background: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
-    overflow: hidden;
-  }
-
-  .laptop-screen-viewport {
-    border-radius: 19px;
-    border: none;
-    box-shadow: none;
-    overflow: hidden;
-  }
-
-  .laptop-screen-power,
-  .desk-login-stage.is-screen-awake .laptop-screen-power,
-  .desk-login-stage.is-laptop-open.is-screen-focused .laptop-screen-power {
-    display: flex;
-    flex-direction: column;
-    width: 100%;
-    min-height: 0 !important;
-    height: auto !important;
-    opacity: 1 !important;
-    pointer-events: auto !important;
-    filter: none !important;
-  }
-
-  /* Single Column: Top Welcome Banner (order: 1) + Full-Width Form Pane (order: 2) */
-  .sliding-overlay-wrap {
-    display: block !important;
-    position: relative !important;
-    top: auto;
-    left: auto;
-    width: 100% !important;
-    height: auto !important;
-    transform: none !important;
-    box-shadow: none !important;
-    order: 1;
-  }
-
-  .sliding-overlay-track {
-    position: relative !important;
-    left: 0 !important;
-    width: 100% !important;
-    height: auto !important;
-    display: block !important;
-    transform: none !important;
-  }
-
-  .sliding-overlay-panel {
-    width: 100% !important;
-    height: auto !important;
-    padding: 20px 20px 18px !important;
-  }
-
-  .overlay-panel-left {
-    display: none;
-  }
-
-  .overlay-panel-right {
-    display: flex;
-  }
-
-  .laptop-sliding-container.is-activate-mode .overlay-panel-right {
-    display: none;
-  }
-
-  .laptop-sliding-container.is-activate-mode .overlay-panel-left {
-    display: flex;
-  }
-
-  .overlay-inner-copy,
-  .overlay-panel-left .overlay-inner-copy,
-  .overlay-panel-right .overlay-inner-copy {
-    transform: none !important;
-    opacity: 1 !important;
-    margin: 0 !important;
-  }
-
-  .overlay-eyebrow {
-    font-size: 9.5px;
-    margin-bottom: 6px;
-  }
-
-  .overlay-heading {
-    font-size: 22px !important;
-    margin-bottom: 6px !important;
-  }
-
-  .overlay-subtext {
-    font-size: 13px !important;
-    line-height: 1.5;
-    margin-bottom: 14px !important;
-  }
-
-  .overlay-outline-btn {
-    padding: 9px 16px !important;
-    font-size: 12px !important;
-  }
-
-  .overlay-footnote {
-    display: none;
-  }
-
-  .sliding-form-pane {
-    position: relative !important;
-    top: auto;
-    left: auto;
-    right: auto;
-    width: 100% !important;
-    height: auto !important;
-    padding: 22px 20px 20px !important;
-    transform: none !important;
-    opacity: 1 !important;
-    pointer-events: auto !important;
-    order: 2;
-  }
-
-  .sliding-pane-signin {
-    display: flex;
-  }
-
-  .sliding-pane-activate {
-    display: none;
-  }
-
-  .laptop-sliding-container.is-activate-mode .sliding-pane-signin {
-    display: none;
-  }
-
-  .laptop-sliding-container.is-activate-mode .sliding-pane-activate {
-    display: flex;
-  }
-
-  .slide-form-title {
-    font-size: 22px !important;
-  }
-
-  /* 16px input font prevents iOS Safari auto-zoom when keyboard opens */
-  .slide-input {
-    height: 44px !important;
-    font-size: 16px !important;
-    padding: 0 14px !important;
-  }
-
-  .login-password-wrap .slide-input {
-    padding-right: 64px !important;
-  }
-
-  .slide-submit-btn {
-    height: 46px !important;
-    font-size: 14px !important;
-  }
-
-  .slide-demo-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-  }
-
-  .slide-demo-chip {
-    padding: 8px 4px !important;
-    font-size: 11px !important;
   }
 
   .slide-mobile-switch {
