@@ -8818,3 +8818,641 @@ select option {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   MULTI-FILE UPLOAD GRID, LIGHTBOX, PIPELINE STATS, DM/GRUP & WEBRTC CALL ROOM
+   ========================================================================== */
+
+.wf-attach-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #FDE68A;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.36);
+}
+
+.wf-add-more-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.wf-add-more-btn {
+  padding: 5px 11px;
+  font-size: 11px;
+  height: auto;
+  border-radius: var(--radius-pill);
+}
+
+.wf-attachments-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.wf-attach-item-wrap {
+  position: relative;
+}
+
+.wf-attach-remove-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(24, 14, 16, 0.85);
+  color: #FECACA;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.wf-attach-remove-btn:hover {
+  background: rgba(220, 38, 38, 0.85);
+  color: #FFFFFF;
+  transform: scale(1.06);
+}
+
+/* Image Lightbox Overlay */
+.wf-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  background: rgba(8, 8, 12, 0.86);
+  backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.wf-lightbox-card {
+  position: relative;
+  max-width: min(92vw, 960px);
+  max-height: 90vh;
+  background: rgba(24, 22, 22, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 18px;
+  padding: 14px;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wf-lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-right: 36px;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+}
+
+.wf-lightbox-img {
+  max-width: 100%;
+  max-height: 76vh;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #0B0A0A;
+}
+
+/* Pipeline Stats Grid (Ketua Tim 6 Metrik & Anggota Tim 3 Metrik) */
+.pip-stats-grid-ketua {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pip-stats-grid-member {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pip-stats-grid-ketua .pip-stat-item,
+.pip-stats-grid-member .pip-stat-item {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  padding: 12px 14px;
+}
+
+@media (max-width: 1120px) {
+  .pip-stats-grid-ketua {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .pip-stats-grid-ketua,
+  .pip-stats-grid-member {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Chat 3-Section Left Panel (Channel + Grup + DM) & Call Buttons */
+.chat-section-block {
+  margin-bottom: 16px;
+}
+
+.chat-section-block:last-child {
+  margin-bottom: 0;
+}
+
+.chat-new-group-btn {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(251, 191, 36, 0.44);
+  background: rgba(245, 158, 11, 0.16);
+  color: #FDE68A;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.chat-new-group-btn:hover {
+  background: rgba(245, 158, 11, 0.28);
+  transform: translateY(-1px);
+}
+
+.chat-empty-mini {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.52);
+  padding: 8px 6px;
+}
+
+.chat-dm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.chat-dm-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(255, 255, 255, 0.9);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.chat-dm-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.chat-dm-btn.active {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.48);
+}
+
+.chat-header-call-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chat-call-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  background: rgba(16, 185, 129, 0.14);
+  color: #A7F3D0;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.16s ease, transform 0.16s ease, border-color 0.16s ease;
+}
+
+.chat-call-btn:hover {
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.65);
+  transform: translateY(-1px);
+}
+
+.chat-call-btn.is-video {
+  border-color: rgba(129, 140, 248, 0.45);
+  background: rgba(99, 102, 241, 0.18);
+  color: #E0E7FF;
+}
+
+.chat-call-btn.is-video:hover {
+  background: rgba(99, 102, 241, 0.32);
+  border-color: rgba(129, 140, 248, 0.72);
+}
+
+/* Modal Buat Grup Checklist */
+.chat-group-checklist {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+
+.chat-group-check-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.chat-group-check-item:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+.chat-group-check-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chat-group-check-info strong {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.94);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-group-check-info small {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+/* Floating Chat 3-Category Switcher */
+.floating-chat-cat-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 6px 10px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.floating-chat-cat-btn {
+  padding: 5px 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.floating-chat-cat-btn.active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.42);
+  color: #FDE68A;
+}
+
+.floating-chat-tab.is-add-grp {
+  border-style: dashed;
+  border-color: rgba(251, 191, 36, 0.42);
+  color: #FDE68A;
+}
+
+/* StudioFlow Meeting Room WebRTC Overlay */
+.sf-meeting-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: radial-gradient(circle at top, rgba(30, 27, 46, 0.95), rgba(10, 10, 14, 0.97));
+  backdrop-filter: blur(22px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.sf-meeting-shell {
+  width: min(1040px, 100%);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: rgba(20, 19, 24, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 22px;
+  padding: 18px;
+  box-shadow: 0 32px 96px rgba(0, 0, 0, 0.78);
+  overflow: hidden;
+}
+
+.sf-meeting-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.sf-meeting-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sf-meeting-brand-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #F5B82E, #D97706);
+  color: #1A120B;
+  font-weight: 900;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 16px rgba(245, 184, 46, 0.35);
+}
+
+.sf-meeting-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: #FFFFFF;
+  font-size: 15px;
+}
+
+.sf-meeting-head-left small {
+  color: rgba(255, 255, 255, 0.66);
+  font-size: 11.5px;
+}
+
+.sf-meeting-mode-pill {
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(99, 102, 241, 0.22);
+  border: 1px solid rgba(129, 140, 248, 0.45);
+  color: #E0E7FF;
+}
+
+.sf-meeting-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sf-meeting-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 800;
+  color: #FDE68A;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+}
+
+.sf-meeting-live-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #A7F3D0;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.34);
+}
+
+.sf-meeting-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34D399;
+  box-shadow: 0 0 10px #34D399;
+}
+
+.sf-meeting-status-banner {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  color: #FDE68A;
+  font-size: 11.5px;
+}
+
+.sf-meeting-stage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 280px;
+}
+
+.sf-meeting-tile {
+  position: relative;
+  min-height: 220px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgba(12, 12, 16, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sf-meeting-screen-tile {
+  grid-column: 1 / -1;
+  min-height: 300px;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.sf-meeting-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #09090D;
+}
+
+.sf-tile-avatar-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px;
+  text-align: center;
+}
+
+.sf-tile-avatar-stage strong {
+  color: #FFFFFF;
+  font-size: 14px;
+}
+
+.sf-tile-avatar-stage small {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11.5px;
+}
+
+.sf-tile-avatar-ring {
+  padding: 6px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.14);
+}
+
+.sf-tile-avatar-ring.is-speaking {
+  border-color: rgba(52, 211, 153, 0.72);
+  box-shadow: 0 0 24px rgba(52, 211, 153, 0.28);
+}
+
+.sf-tile-avatar-circle {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 20px;
+  color: #FFFFFF;
+}
+
+.sf-tile-footer {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(10, 10, 14, 0.72);
+  backdrop-filter: blur(10px);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sf-tile-mic-pill {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  background: rgba(16, 185, 129, 0.22);
+  color: #A7F3D0;
+}
+
+.sf-tile-mic-pill.is-muted {
+  background: rgba(239, 68, 68, 0.25);
+  color: #FECACA;
+}
+
+.sf-meeting-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.sf-call-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
+}
+
+.sf-call-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  transform: translateY(-1px);
+}
+
+.sf-call-ctrl-btn.is-off {
+  background: rgba(239, 68, 68, 0.20);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #FECACA;
+}
+
+.sf-call-ctrl-btn.is-active {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #A7F3D0;
+}
+
+.sf-call-hangup-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 20px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(248, 113, 113, 0.72);
+  background: linear-gradient(135deg, #DC2626, #991B1B);
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(220, 38, 38, 0.36);
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+
+.sf-call-hangup-btn:hover {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+}
+
+@media (max-width: 640px) {
+  .chat-call-btn-label {
+    display: none;
+  }
+  .chat-group-checklist {
+    grid-template-columns: 1fr;
+  }
+}

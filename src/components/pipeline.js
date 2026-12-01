@@ -248,10 +248,10 @@ function renderMemberCard(item, colId, role) {
 
       <div class="pip-card-title">${escapeHtml(item.title)}</div>
 
-      ${isRevision && slot.revisionNote ? `
+      ${isRevision && (slot.catatanRevisi || slot.revisionNote) ? `
         <div class="pip-revision-alert-box">
           <strong>Catatan Revisi Ketua Tim:</strong>
-          <p>${escapeHtml(slot.revisionNote)}</p>
+          <p>${escapeHtml(slot.catatanRevisi || slot.revisionNote)}</p>
         </div>
       ` : ''}
 
@@ -271,7 +271,9 @@ function renderMemberCard(item, colId, role) {
         <div class="pip-relay-tag is-done">✓ Bagian ${escapeHtml(role)} Selesai &amp; Di-ACC</div>
       ` : ''}
 
-      ${slot.mediaName ? `
+      ${Array.isArray(slot.attachments) && slot.attachments.length > 1 ? `
+        <div class="pip-media-chip">📎 ${slot.attachments.length} file media (${escapeHtml(slot.attachments[0]?.name || 'Media')}, +${slot.attachments.length - 1} lainnya)</div>
+      ` : slot.mediaName ? `
         <div class="pip-media-chip">📎 ${escapeHtml(slot.mediaName)}</div>
       ` : ''}
 
@@ -332,28 +334,37 @@ function renderMemberBoard(items, role) {
 
 function renderPipelineStats(items, role) {
   if (role === ROLES.KETUA_TIM) {
+    const belumDiprosesCount = items.filter(i => getKetuaStageForItem(i) === 'ide').length;
+    const sedangDiprosesCount = items.filter(i =>
+      ['copywriter', 'talent', 'editor', 'desainGrafis'].includes(getKetuaStageForItem(i))
+    ).length;
     const urgentCount = items.filter(i => i.submissionUrgency === 'Penting').length;
     const waitingReviewCount = items.filter(i => Boolean(i.pendingChairmanReviewRole) || getKetuaStageForItem(i) === 'review').length;
     const readyCount = items.filter(i => getKetuaStageForItem(i) === 'siap').length;
     const publishedCount = items.filter(i => getKetuaStageForItem(i) === 'published').length;
 
     return `
-      <div class="pip-stats">
+      <div class="pip-stats pip-stats-grid-ketua">
+        <div class="pip-stat-item">
+          <span class="pip-stat-val" style="color:rgba(255,255,255,0.78);">${belumDiprosesCount}</span>
+          <span class="pip-stat-label">Belum Diproses</span>
+        </div>
+        <div class="pip-stat-item">
+          <span class="pip-stat-val" style="color:#60A5FA;">${sedangDiprosesCount}</span>
+          <span class="pip-stat-label">Sedang Diproses</span>
+        </div>
         <div class="pip-stat-item">
           <span class="pip-stat-val" style="color:#FDA4AF;">${urgentCount}</span>
           <span class="pip-stat-label">Kiriman Urgensi PENTING</span>
         </div>
-        <div class="pip-stat-divider"></div>
         <div class="pip-stat-item">
           <span class="pip-stat-val" style="color:var(--color-sand-ink);">${waitingReviewCount}</span>
           <span class="pip-stat-label">Perlu Pantau / ACC Ketua</span>
         </div>
-        <div class="pip-stat-divider"></div>
         <div class="pip-stat-item">
           <span class="pip-stat-val" style="color:var(--color-lavender-ink);">${readyCount}</span>
           <span class="pip-stat-label">Siap Tayang</span>
         </div>
-        <div class="pip-stat-divider"></div>
         <div class="pip-stat-item">
           <span class="pip-stat-val" style="color:var(--color-sage-ink);">${publishedCount}</span>
           <span class="pip-stat-label">Sudah Tayang (Publikasi)</span>
@@ -366,24 +377,18 @@ function renderPipelineStats(items, role) {
   const waitCount = items.filter(i => getMemberColumnForItem(i, role) === 'waiting_acc').length;
   const revCount  = items.filter(i => getMemberColumnForItem(i, role) === 'revision').length;
   const doneCount = items.filter(i => getMemberColumnForItem(i, role) === 'done').length;
+  const inProgressCount = waitCount + revCount;
 
   return `
-    <div class="pip-stats">
+    <div class="pip-stats pip-stats-grid-member">
       <div class="pip-stat-item">
         <span class="pip-stat-val" style="color:var(--color-sand-ink);">${todoCount}</span>
-        <span class="pip-stat-label">Tugas Baru</span>
+        <span class="pip-stat-label">Belum Diproses (Tugas Baru)</span>
       </div>
-      <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val" style="color:var(--color-lavender-ink);">${waitCount}</span>
-        <span class="pip-stat-label">Menunggu ACC</span>
+        <span class="pip-stat-val" style="color:#60A5FA;">${inProgressCount}</span>
+        <span class="pip-stat-label">Sedang Diproses (${waitCount} ACC · ${revCount} Revisi)</span>
       </div>
-      <div class="pip-stat-divider"></div>
-      <div class="pip-stat-item">
-        <span class="pip-stat-val" style="color:#FDA4AF;">${revCount}</span>
-        <span class="pip-stat-label">Revisi</span>
-      </div>
-      <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
         <span class="pip-stat-val" style="color:var(--color-sage-ink);">${doneCount}</span>
         <span class="pip-stat-label">Selesai</span>

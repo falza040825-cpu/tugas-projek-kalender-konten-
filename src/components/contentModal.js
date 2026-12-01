@@ -41,6 +41,7 @@ import {
 } from '../data/mockData.js';
 import {
   saveMediaFile,
+  saveMediaFilesBatch,
   getMediaObjectUrl,
   downloadMediaBlob,
   classifyMediaCategory,
@@ -960,12 +961,51 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
 // 3. Modal Ruang Kerja & Review 5 Peran (Estafet Fleksibel, IndexedDB, CapCut, Recall, Publikasi)
 // ─────────────────────────────────────────────────────────────────────────────
 
+function openImageLightbox(src, title = 'Pratinjau Gambar') {
+  if (!src || typeof document === 'undefined') return;
+  document.querySelector('#wf-image-lightbox')?.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'wf-image-lightbox';
+  overlay.className = 'wf-lightbox-backdrop';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', title);
+  overlay.innerHTML = `
+    <div class="wf-lightbox-card">
+      <div class="wf-lightbox-head">
+        <strong>🖼 ${escapeHtml(title)}</strong>
+        <button type="button" class="modal-close-btn wf-lightbox-close" aria-label="Tutup lightbox">✕</button>
+      </div>
+      <img src="${src}" alt="${escapeHtml(title)}" class="wf-lightbox-img" />
+    </div>
+  `;
+  const closeLb = () => overlay.remove();
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay || e.target.closest('.wf-lightbox-close')) closeLb();
+  });
+  document.body.appendChild(overlay);
+}
+
+function bindLightboxTriggers(containerEl) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll('[data-lightbox-src]').forEach(img => {
+    if (img.dataset.lbBound) return;
+    img.dataset.lbBound = '1';
+    img.style.cursor = 'zoom-in';
+    img.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openImageLightbox(img.dataset.lightboxSrc, img.dataset.lightboxTitle || img.alt || 'Pratinjau Gambar');
+    });
+  });
+}
+
 function hydrateInlineMediaPreviews(containerEl) {
   if (!containerEl) return;
   containerEl.querySelectorAll('[data-preview-media-id]').forEach(async (el) => {
     const mediaId = el.dataset.previewMediaId;
     const category = el.dataset.previewCategory || 'Video';
     const name = el.dataset.previewName || 'Media';
+    const sizeLabel = el.dataset.previewSize || '';
     if (!mediaId) return;
 
     const url = await getMediaObjectUrl(mediaId);
@@ -974,42 +1014,62 @@ function hydrateInlineMediaPreviews(containerEl) {
       return;
     }
 
+    const sizeBadge = sizeLabel ? ` <small>(${escapeHtml(sizeLabel)})</small>` : '';
     if (category === 'Audio / Backsound') {
       el.innerHTML = `
         <div class="wf-media-player-card">
-          <div class="wf-media-player-title">🎵 ${escapeHtml(name)}</div>
+          <div class="wf-media-player-title">🎵 ${escapeHtml(name)}${sizeBadge}</div>
           <audio controls src="${url}" style="width:100%;height:34px;"></audio>
         </div>
       `;
     } else if (category === 'Gambar / Desain') {
       el.innerHTML = `
         <div class="wf-media-player-card">
-          <div class="wf-media-player-title">🖼 ${escapeHtml(name)}</div>
-          <img src="${url}" alt="${escapeHtml(name)}" class="wf-media-img-preview" />
+          <div class="wf-media-player-title">🖼 ${escapeHtml(name)}${sizeBadge}</div>
+          <img src="${url}" alt="${escapeHtml(name)}" class="wf-media-img-preview" data-lightbox-src="${url}" data-lightbox-title="${escapeHtml(name)}" title="Klik untuk perbesar (Lightbox)" />
         </div>
       `;
+      bindLightboxTriggers(el);
     } else {
       el.innerHTML = `
         <div class="wf-media-player-card">
-          <div class="wf-media-player-title">🎬 ${escapeHtml(name)}</div>
+          <div class="wf-media-player-title">🎬 ${escapeHtml(name)}${sizeBadge}</div>
           <video controls playsinline src="${url}" class="wf-media-video-preview"></video>
         </div>
       `;
     }
   });
+  bindLightboxTriggers(containerEl);
 }
 
-function renderLocalFilePreviewHtml(file) {
-  if (!file || typeof URL === 'undefined' || !URL.createObjectURL) return '';
-  const url = URL.createObjectURL(file);
+function renderLocalFilePreviewHtml(file, cachedUrl = '') {
+  if (!file) return '';
+  const url = cachedUrl || (typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(file) : '');
+  if (!url) return '';
   const cat = classifyMediaCategory(file);
   if (cat === 'Audio / Backsound') {
-    return `<audio controls src="${url}" style="width:100%;height:34px;margin-top:8px;"></audio>`;
+    return `<audio controls src="${url}" style="width:100%;height:34px;margin-top:6px;"></audio>`;
   }
   if (cat === 'Gambar / Desain') {
-    return `<img src="${url}" alt="${escapeHtml(file.name)}" class="wf-media-img-preview" style="margin-top:8px;" />`;
+    return `<img src="${url}" alt="${escapeHtml(file.name)}" class="wf-media-img-preview" data-lightbox-src="${url}" data-lightbox-title="${escapeHtml(file.name)}" title="Klik untuk perbesar (Lightbox)" style="margin-top:6px;" />`;
   }
-  return `<video controls playsinline src="${url}" class="wf-media-video-preview" style="margin-top:8px;"></video>`;
+  return `<video controls playsinline src="${url}" class="wf-media-video-preview" style="margin-top:6px;"></video>`;
+}
+
+function getSlotAttachmentsList(slot) {
+  if (!slot) return [];
+  if (Array.isArray(slot.attachments) && slot.attachments.length > 0) {
+    return slot.attachments;
+  }
+  if (slot.mediaId) {
+    return [{
+      id: slot.mediaId,
+      name: slot.mediaName || 'File Media',
+      category: slot.mediaCategory || 'Video',
+      sizeLabel: slot.mediaSizeLabel || '',
+    }];
+  }
+  return [];
 }
 
 export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}) {
@@ -1029,13 +1089,25 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
   const hasLiveUrl = isValidHttpUrl(item.livePostUrl);
 
   let bodyHtml = '';
-  let selectedUploadFile = null;
+  const briefText = String(item.brief_arahan ?? item.notes ?? '').trim();
+  const workingAttachments = !isKetua && roleKey
+    ? getSlotAttachmentsList(item.assignedTeam?.[roleKey]).map(att => ({
+        kind: 'saved',
+        id: att.id,
+        name: att.name,
+        category: att.category || 'Video',
+        sizeLabel: att.sizeLabel || '',
+        mimeType: att.mimeType || '',
+      }))
+    : [];
 
   if (!isKetua && roleKey) {
     const slot = item.assignedTeam?.[roleKey] || {};
+    const slotRevNote = String(slot.catatanRevisi || slot.revisionNote || '').trim();
     const isRevision = slot.status === 'revision';
     const talentSlot = item.assignedTeam?.talent || {};
-    const hasTalentMedia = Boolean(talentSlot.mediaId);
+    const talentAttachments = getSlotAttachmentsList(talentSlot);
+    const hasTalentMedia = talentAttachments.length > 0;
 
     const existingDivVal = slot.targetMode === 'direct' && slot.directTargetKey
       ? slot.directTargetKey
@@ -1059,16 +1131,16 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
     const currentUrgency = slot.urgency || 'Biasa';
 
     bodyHtml = `
-      ${isRevision && slot.revisionNote ? `
+      ${isRevision && slotRevNote ? `
         <div class="wf-revision-banner">
-          <div class="wf-section-label" style="color:#FECACA;">🔄 REVISI DARI KETUA TIM — WAJIB DIPERBAIKI</div>
-          <p class="wf-revision-banner-text">${escapeHtml(slot.revisionNote)}</p>
+          <div class="wf-section-label" style="color:#FECACA;">🔄 CATATAN REVISI KETUA TIM (KHUSUS ${escapeHtml(role.toUpperCase())})</div>
+          <p class="wf-revision-banner-text">${escapeHtml(slotRevNote)}</p>
         </div>
       ` : ''}
 
       <div class="wf-brief-box">
-        <div class="wf-section-label">ARAHAN BRIEF &amp; REFERENSI KONTEN</div>
-        <p class="wf-brief-note">${item.notes ? escapeHtml(item.notes) : 'Ikuti brief & standar kreatif Yayasan Motivator Qur\'an.'}</p>
+        <div class="wf-section-label">ARAHAN KONTEN (BRIEF ASLI)</div>
+        <p class="wf-brief-note">${briefText ? escapeHtml(briefText) : 'Ikuti brief & standar kreatif Yayasan Motivator Qur\'an.'}</p>
         ${hasInspUrl ? `
           <div class="wf-link-inline">
             <span>🔗 Referensi Inspirasi:</span>
@@ -1105,13 +1177,18 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
           </div>
 
           ${hasTalentMedia ? `
-            <div
-              class="wf-preview-slot"
-              data-preview-media-id="${escapeHtml(talentSlot.mediaId)}"
-              data-preview-category="${escapeHtml(talentSlot.mediaCategory || 'Video')}"
-              data-preview-name="${escapeHtml(talentSlot.mediaName || 'Video Mentah Talent')}"
-            >
-              <div class="wf-muted-hint">Memuat pratinjau video mentah dari IndexedDB...</div>
+            <div class="wf-attachments-grid">
+              ${talentAttachments.map(att => `
+                <div
+                  class="wf-preview-slot"
+                  data-preview-media-id="${escapeHtml(att.id)}"
+                  data-preview-category="${escapeHtml(att.category || 'Video')}"
+                  data-preview-name="${escapeHtml(att.name || 'Media Mentah Talent')}"
+                  data-preview-size="${escapeHtml(att.sizeLabel || '')}"
+                >
+                  <div class="wf-muted-hint">Memuat pratinjau ${escapeHtml(att.name)}...</div>
+                </div>
+              `).join('')}
             </div>
           ` : ''}
 
@@ -1125,7 +1202,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                 <button type="button" id="btn-copy-raw" class="btn-secondary wf-link-btn">Salin Link</button>
               </div>
             </div>
-          ` : (!hasTalentMedia ? `<div class="wf-muted-hint">Belum ada video mentah dari Talent.</div>` : '')}
+          ` : (!hasTalentMedia ? `<div class="wf-muted-hint">Belum ada bahan mentah dari Talent.</div>` : '')}
         </div>
       ` : ''}
 
@@ -1140,33 +1217,32 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
             <textarea id="wf-caption" class="form-control form-textarea" rows="3" placeholder="Tulis caption lengkap beserta tagar yang relevan...">${escapeHtml(item.caption || '')}</textarea>
           </div>
         ` : `
-          <!-- 2 Kolom Pengumpulan Media: Unggah File (IndexedDB) + Tempel Tautan -->
+          <!-- 2 Kolom Pengumpulan Media: Batch Multiple Upload Unlimited (Video/Gambar/Audio IndexedDB) + Tempel Tautan -->
           <div class="wf-dual-media-grid">
             <div class="wf-media-col">
-              <label class="form-label" for="wf-media-file">1. Unggah File Media (IndexedDB)</label>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                <label class="form-label" for="wf-media-file" style="margin-bottom:0;">1. Unggah Banyak File (Tanpa Batas)</label>
+                <span id="wf-attach-count-pill" class="wf-attach-count-pill">${workingAttachments.length} file</span>
+              </div>
               <label class="wf-dropzone" for="wf-media-file">
                 <input
                   id="wf-media-file"
                   type="file"
-                  accept="video/*,image/*,audio/*,.mp4,.mov,.jpg,.jpeg,.png,.webp,.mp3,.wav"
+                  multiple
+                  accept="video/*,image/*,audio/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp,.mp3,.wav,.m4a"
                   class="wf-file-hidden"
                 />
                 <span class="wf-dropzone-ic" aria-hidden="true">⬆️</span>
-                <strong>Pilih Video / Desain / Audio</strong>
-                <small>.mp4, .jpg, .png, .mp3 · Kapasitas besar (IndexedDB)</small>
+                <strong>Pilih Banyak Video / Foto / Audio</strong>
+                <small>.mp4, .mov, .webm, .jpg, .png, .webp, .mp3, .wav, .m4a · Unlimited (IndexedDB)</small>
               </label>
-              <div id="wf-selected-file-preview" class="wf-selected-file-preview">
-                ${slot.mediaId ? `
-                  <div
-                    class="wf-preview-slot"
-                    data-preview-media-id="${escapeHtml(slot.mediaId)}"
-                    data-preview-category="${escapeHtml(slot.mediaCategory || 'Video')}"
-                    data-preview-name="${escapeHtml(slot.mediaName || 'File Tersimpan')}"
-                  >
-                    <div class="wf-muted-hint">Memuat pratinjau ${escapeHtml(slot.mediaName)}...</div>
-                  </div>
-                ` : `<div class="wf-muted-hint" style="margin-top:6px;">Belum ada file lokal dipilih.</div>`}
+              <div class="wf-add-more-row">
+                <button type="button" id="btn-wf-add-more-files" class="btn-secondary wf-add-more-btn">
+                  ＋ Tambah File Lagi
+                </button>
+                <small class="wf-col-hint" style="margin-top:0;">Menambahkan file baru tanpa menghapus file sebelumnya.</small>
               </div>
+              <div id="wf-selected-file-preview" class="wf-selected-file-preview"></div>
             </div>
 
             <div class="wf-media-col">
@@ -1179,7 +1255,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                 placeholder="https://drive.google.com/... / Canva / Frame.io"
               />
               <small class="wf-col-hint">
-                Anda dapat mengunggah file langsung, menempel tautan Google Drive/Canva, atau mengisi keduanya sekaligus.
+                Anda dapat mengunggah puluhan file video/foto/audio sekaligus, menempel tautan Google Drive/Canva, atau mengisi keduanya.
               </small>
             </div>
           </div>
@@ -1373,7 +1449,19 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         </div>
       ` : ''}
 
-      <!-- Ringkasan Seluruh Hasil Kerja Tiap Divisi (Script, Video, Desain + Pratinjau IndexedDB) -->
+      <!-- Arahan Konten Asli (Terpisah Permanen dari Catatan Revisi) -->
+      <div class="wf-brief-box">
+        <div class="wf-section-label">ARAHAN KONTEN (BRIEF ASLI) — TETAP UTUH HINGGA PUBLIKASI</div>
+        <p class="wf-brief-note">${briefText ? escapeHtml(briefText) : 'Belum ada arahan konten tertulis.'}</p>
+        ${hasInspUrl ? `
+          <div class="wf-link-inline">
+            <span>🔗 Referensi Inspirasi:</span>
+            <a href="${escapeHtml(item.inspirationUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">Buka Referensi ↗</a>
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- Ringkasan Seluruh Hasil Kerja Tiap Divisi (Script, Video, Desain, Audio + Pratinjau IndexedDB) -->
       <div class="wf-resource-card">
         <div class="wf-section-label">HASIL KERJA TERKUMPUL PER DIVISI</div>
         <div class="wf-division-review-list">
@@ -1381,7 +1469,9 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
             const sl = item.assignedTeam[def.key];
             const isDone = Boolean(sl?.done);
             const hasLink = isValidHttpUrl(sl?.linkUrl);
-            const hasMedia = Boolean(sl?.mediaId);
+            const divAttachments = getSlotAttachmentsList(sl);
+            const hasMedia = divAttachments.length > 0;
+            const divRevNote = String(sl?.catatanRevisi || sl?.revisionNote || '').trim();
             return `
               <div class="wf-div-review-item">
                 <div class="wf-div-review-top">
@@ -1389,11 +1479,18 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                     <span class="cal-prog-dot" style="background:${def.color};"></span>
                     <strong>${escapeHtml(def.label)}</strong>
                     <span class="cal-prog-person">(${escapeHtml(sl?.assignee || def.label)})</span>
+                    ${divAttachments.length > 1 ? `<span class="wf-attach-count-pill">${divAttachments.length} file</span>` : ''}
                   </div>
                   <span class="cal-prog-status ${isDone ? 'is-done' : 'is-pending'}">
                     ${isDone ? 'Selesai ✓' : sl?.status === 'waiting_acc' ? 'Menunggu ACC' : sl?.status === 'revision' ? 'Revisi' : 'Belum ✕'}
                   </span>
                 </div>
+
+                ${divRevNote ? `
+                  <div class="pip-revision-preview" style="margin-top:6px;">
+                    🔄 Catatan Revisi (${escapeHtml(def.label)}): ${escapeHtml(divRevNote)}
+                  </div>
+                ` : ''}
 
                 ${def.key === 'copywriter' ? `
                   <div class="wf-readonly-text" style="margin-top:6px;">
@@ -1405,13 +1502,18 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                 ` : `
                   <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">
                     ${hasMedia ? `
-                      <div
-                        class="wf-preview-slot"
-                        data-preview-media-id="${escapeHtml(sl.mediaId)}"
-                        data-preview-category="${escapeHtml(sl.mediaCategory || 'Video')}"
-                        data-preview-name="${escapeHtml(sl.mediaName || def.deliverableLabel)}"
-                      >
-                        <div class="wf-muted-hint">Memuat pratinjau ${escapeHtml(sl.mediaName)}...</div>
+                      <div class="wf-attachments-grid">
+                        ${divAttachments.map(att => `
+                          <div
+                            class="wf-preview-slot"
+                            data-preview-media-id="${escapeHtml(att.id)}"
+                            data-preview-category="${escapeHtml(att.category || 'Video')}"
+                            data-preview-name="${escapeHtml(att.name || def.deliverableLabel)}"
+                            data-preview-size="${escapeHtml(att.sizeLabel || '')}"
+                          >
+                            <div class="wf-muted-hint">Memuat pratinjau ${escapeHtml(att.name)}...</div>
+                          </div>
+                        `).join('')}
                       </div>
                     ` : ''}
                     ${hasLink ? `<a href="${escapeHtml(sl.linkUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">🔗 ${escapeHtml(def.deliverableLabel)} (Link) ↗</a>` : ''}
@@ -1458,8 +1560,8 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
           </div>
 
           <div>
-            <label class="form-label" for="wk-notes">Brief / Arahan Konten</label>
-            <textarea id="wk-notes" class="form-control form-textarea" rows="2">${escapeHtml(item.notes || '')}</textarea>
+            <label class="form-label" for="wk-notes">Arahan Konten (Brief Asli)</label>
+            <textarea id="wk-notes" class="form-control form-textarea" rows="2">${escapeHtml(briefText)}</textarea>
           </div>
 
           <div id="wf-ketua-error" class="form-error" role="alert" style="display:none;"></div>
@@ -1539,8 +1641,10 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
       // 1. Unduh video mentah dari IndexedDB (jika tersedia)
       let dlMsg = '';
-      if (talentSlot.mediaId) {
-        const dlRes = await downloadMediaBlob(talentSlot.mediaId, structuredName);
+      const talentList = getSlotAttachmentsList(talentSlot);
+      const firstVideo = talentList.find(a => a.category === 'Video') || talentList[0];
+      if (firstVideo?.id) {
+        const dlRes = await downloadMediaBlob(firstVideo.id, structuredName);
         if (dlRes.ok) {
           dlMsg = `Video mentah "${dlRes.name}" diunduh`;
         }
@@ -1549,11 +1653,11 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         dlMsg = 'Tautan Raw Footage dibuka';
       }
 
-      // 2. Salin Script, Caption & Brief ke clipboard
+      // 2. Salin Script, Caption & Brief Asli ke clipboard
       const clipboardPayload = [
         `TEMA: ${item.title}`,
         `PLATFORM: ${item.platform} · DEADLINE: ${item.pubDate}`,
-        `\nBRIEF:\n${item.notes || '-'}`,
+        `\nBRIEF ASLI:\n${briefText || '-'}`,
         `\nSCRIPT:\n${item.script || '-'}`,
         `\nCAPTION:\n${item.caption || '-'}`,
       ].join('\n');
@@ -1568,24 +1672,97 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
       showToast(`${dlMsg ? `${dlMsg}, ` : ''}Script/Brief disalin ke clipboard & CapCut Editor dibuka!`);
     });
 
-    // File input preview untuk Talent / Editor / Desain Grafis
+    // Multi-file upload unlimited (Video, Gambar/Foto, Audio) dengan grid thumbnail preview & tombol "+ Tambah File Lagi"
     const fileInput = document.querySelector('#wf-media-file');
+    const addMoreBtn = document.querySelector('#btn-wf-add-more-files');
     const previewBox = document.querySelector('#wf-selected-file-preview');
-    fileInput?.addEventListener('change', () => {
-      const f = fileInput.files?.[0];
-      if (!f) return;
-      selectedUploadFile = f;
-      const cat = classifyMediaCategory(f);
-      if (previewBox) {
-        previewBox.innerHTML = `
-          <div class="wf-media-player-card" style="margin-top:8px;">
-            <div class="wf-media-player-title">
-              📎 ${escapeHtml(f.name)} <small>(${escapeHtml(formatFileSize(f.size))} · ${escapeHtml(cat)})</small>
-            </div>
-            ${renderLocalFilePreviewHtml(f)}
-          </div>
-        `;
+    const countPill = document.querySelector('#wf-attach-count-pill');
+
+    const renderAttachmentsGridUi = () => {
+      if (countPill) {
+        countPill.textContent = `${workingAttachments.length} file`;
       }
+      if (!previewBox) return;
+      if (workingAttachments.length === 0) {
+        previewBox.innerHTML = `<div class="wf-muted-hint" style="margin-top:6px;">Belum ada file lokal dipilih. Anda dapat memilih banyak file sekaligus (Video, Foto, Audio).</div>`;
+        return;
+      }
+
+      previewBox.innerHTML = `
+        <div class="wf-attachments-grid" style="margin-top:8px;">
+          ${workingAttachments.map((att, idx) => {
+            if (att.kind === 'saved') {
+              return `
+                <div class="wf-attach-item-wrap" data-att-idx="${idx}">
+                  <button type="button" class="wf-attach-remove-btn" data-remove-att="${idx}" title="Hapus file ini" aria-label="Hapus ${escapeHtml(att.name)}">✕</button>
+                  <div
+                    class="wf-preview-slot"
+                    data-preview-media-id="${escapeHtml(att.id)}"
+                    data-preview-category="${escapeHtml(att.category || 'Video')}"
+                    data-preview-name="${escapeHtml(att.name)}"
+                    data-preview-size="${escapeHtml(att.sizeLabel || '')}"
+                  >
+                    <div class="wf-muted-hint">Memuat ${escapeHtml(att.name)}...</div>
+                  </div>
+                </div>
+              `;
+            }
+            const cat = att.category || classifyMediaCategory(att.file);
+            const icon = cat === 'Audio / Backsound' ? '🎵' : cat === 'Gambar / Desain' ? '🖼' : '🎬';
+            return `
+              <div class="wf-attach-item-wrap" data-att-idx="${idx}">
+                <button type="button" class="wf-attach-remove-btn" data-remove-att="${idx}" title="Hapus file ini" aria-label="Hapus ${escapeHtml(att.name)}">✕</button>
+                <div class="wf-media-player-card">
+                  <div class="wf-media-player-title">
+                    ${icon} ${escapeHtml(att.name)} <small>(${escapeHtml(att.sizeLabel)} · ${escapeHtml(cat)})</small>
+                  </div>
+                  ${renderLocalFilePreviewHtml(att.file, att.objectUrl)}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+
+      hydrateInlineMediaPreviews(previewBox);
+      previewBox.querySelectorAll('[data-remove-att]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.removeAtt);
+          if (!Number.isNaN(idx) && idx >= 0 && idx < workingAttachments.length) {
+            workingAttachments.splice(idx, 1);
+            renderAttachmentsGridUi();
+          }
+        });
+      });
+    };
+
+    if (roleKey !== 'copywriter') {
+      renderAttachmentsGridUi();
+    }
+
+    addMoreBtn?.addEventListener('click', () => {
+      fileInput?.click();
+    });
+
+    fileInput?.addEventListener('change', () => {
+      const files = Array.from(fileInput.files || []);
+      if (files.length === 0) return;
+      files.forEach(f => {
+        const cat = classifyMediaCategory(f);
+        const objectUrl = typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(f) : '';
+        workingAttachments.push({
+          kind: 'pending',
+          file: f,
+          name: f.name,
+          category: cat,
+          sizeLabel: formatFileSize(f.size),
+          mimeType: f.type || '',
+          objectUrl,
+        });
+      });
+      fileInput.value = '';
+      renderAttachmentsGridUi();
     });
 
     // Simpan Draft (Copywriter)
@@ -1676,34 +1853,56 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
           }
           return;
         }
-        if (!selectedUploadFile && !slot.mediaId && !linkVal) {
+        if (workingAttachments.length === 0 && !linkVal) {
           if (errEl) {
-            errEl.textContent = 'Unggah file media atau tempel tautan hasil kerja terlebih dahulu.';
+            errEl.textContent = 'Unggah minimal 1 file media atau tempel tautan hasil kerja terlebih dahulu.';
             errEl.style.display = 'block';
           }
           return;
         }
 
-        if (selectedUploadFile) {
-          const savedMedia = await saveMediaFile({
-            file: selectedUploadFile,
-            contentId: item.id,
-            contentTitle: item.title,
-            roleKey,
-            uploader: user.name,
-            uploaderInitials: user.avatar,
-            approved: false,
+        const finalAttachments = [];
+        const pendingFiles = workingAttachments.filter(a => a.kind === 'pending' && a.file);
+        const savedExisting = workingAttachments.filter(a => a.kind === 'saved');
+        savedExisting.forEach(a => {
+          finalAttachments.push({
+            id: a.id,
+            name: a.name,
+            category: a.category,
+            sizeLabel: a.sizeLabel,
+            mimeType: a.mimeType || '',
           });
-          if (savedMedia) {
-            payload.mediaId = savedMedia.id;
-            payload.mediaName = savedMedia.name;
-            payload.mediaCategory = savedMedia.category;
-            payload.mediaSizeLabel = savedMedia.sizeLabel;
-          }
-        } else if (slot.mediaId) {
-          payload.mediaId = slot.mediaId;
-          payload.mediaName = slot.mediaName;
-          payload.mediaCategory = slot.mediaCategory;
+        });
+
+        if (pendingFiles.length > 0) {
+          const batchSaved = await saveMediaFilesBatch(
+            pendingFiles.map(p => p.file),
+            {
+              contentId: item.id,
+              contentTitle: item.title,
+              roleKey,
+              uploader: user.name,
+              uploaderInitials: user.avatar,
+              approved: false,
+            }
+          );
+          batchSaved.forEach(savedMedia => {
+            finalAttachments.push({
+              id: savedMedia.id,
+              name: savedMedia.name,
+              category: savedMedia.category,
+              sizeLabel: savedMedia.sizeLabel,
+              mimeType: savedMedia.mimeType || '',
+            });
+          });
+        }
+
+        payload.attachments = finalAttachments;
+        if (finalAttachments[0]) {
+          payload.mediaId = finalAttachments[0].id;
+          payload.mediaName = finalAttachments[0].name;
+          payload.mediaCategory = finalAttachments[0].category;
+          payload.mediaSizeLabel = finalAttachments[0].sizeLabel;
         }
         payload.linkUrl = linkVal;
       }

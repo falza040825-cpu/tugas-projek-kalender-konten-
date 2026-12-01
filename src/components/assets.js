@@ -13,6 +13,7 @@ import {
 } from '../data/mockData.js';
 import {
   saveMediaFile,
+  saveMediaFilesBatch,
   listMediaFiles,
   getMediaObjectUrl,
   downloadMediaBlob,
@@ -281,9 +282,10 @@ export function renderAssets() {
           type="file"
           id="asset-upload-input"
           class="wf-file-hidden"
-          accept="video/*,image/*,audio/*,.mp4,.mov,.jpg,.jpeg,.png,.webp,.mp3,.wav"
+          multiple
+          accept="video/*,image/*,audio/*,.mp4,.mov,.webm,.jpg,.jpeg,.png,.webp,.mp3,.wav,.m4a"
         />
-        <button type="button" class="btn-primary" id="btn-asset-upload"><span>＋</span> Unggah Media (IndexedDB)</button>
+        <button type="button" class="btn-primary" id="btn-asset-upload"><span>＋</span> Unggah Media (Banyak File)</button>
       </div>
     </div>
 
@@ -419,11 +421,10 @@ export function attachAssetsEvents(renderApp, showToast) {
   });
 
   uploadInput?.addEventListener('change', async () => {
-    const file = uploadInput.files?.[0];
-    if (!file) return;
+    const files = Array.from(uploadInput.files || []);
+    if (files.length === 0) return;
     const user = getCurrentUser();
-    const saved = await saveMediaFile({
-      file,
+    const savedList = await saveMediaFilesBatch(files, {
       contentId: '',
       contentTitle: 'Upload Aset Langsung',
       roleKey: 'direct',
@@ -431,17 +432,24 @@ export function attachAssetsEvents(renderApp, showToast) {
       uploaderInitials: user?.avatar || 'TK',
       approved: true,
     });
-    if (saved) {
-      registerApprovedMediaAsset({
-        mediaId: saved.id,
-        name: saved.name,
-        category: saved.category,
-        sizeLabel: saved.sizeLabel,
-        project: 'Upload Aset Langsung',
-        uploader: saved.uploader,
-        uploaderInitials: saved.uploaderInitials,
+    uploadInput.value = '';
+    if (savedList.length > 0) {
+      savedList.forEach(saved => {
+        registerApprovedMediaAsset({
+          mediaId: saved.id,
+          name: saved.name,
+          category: saved.category,
+          sizeLabel: saved.sizeLabel,
+          project: 'Upload Aset Langsung',
+          uploader: saved.uploader,
+          uploaderInitials: saved.uploaderInitials,
+        });
       });
-      showToast(`"${saved.name}" (${saved.sizeLabel}) berhasil disimpan ke IndexedDB kategori ${saved.category}!`);
+      showToast(
+        savedList.length === 1
+          ? `"${savedList[0].name}" (${savedList[0].sizeLabel}) berhasil disimpan ke IndexedDB kategori ${savedList[0].category}!`
+          : `${savedList.length} file media berhasil disimpan sekaligus ke IndexedDB!`
+      );
       renderApp();
     }
   });

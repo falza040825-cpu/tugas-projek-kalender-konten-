@@ -132,6 +132,27 @@ export async function saveMediaFile({
   });
 }
 
+/**
+ * Batch upload unlimited media files (Video, Gambar/Desain, Audio/Backsound) into IndexedDB.
+ */
+export async function saveMediaFilesBatch(files, meta = {}) {
+  const list = Array.from(files || []).filter(Boolean);
+  const saved = [];
+  for (const file of list) {
+    const rec = await saveMediaFile({
+      file,
+      contentId: meta.contentId || '',
+      contentTitle: meta.contentTitle || 'Upload Langsung',
+      roleKey: meta.roleKey || 'direct',
+      uploader: meta.uploader || 'Tim Kreatif',
+      uploaderInitials: meta.uploaderInitials || 'TK',
+      approved: Boolean(meta.approved),
+    });
+    if (rec) saved.push(rec);
+  }
+  return saved;
+}
+
 export async function getMediaFile(id) {
   if (!id) return null;
   const db = await openMediaDb();

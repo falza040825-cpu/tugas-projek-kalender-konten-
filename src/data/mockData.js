@@ -925,11 +925,11 @@ export function getPersonalStatusForRole(item, role) {
   const st = item.status;
 
   // 1. Revisi (Merah Terang — selalu prioritas jika dikembalikan Ketua Tim untuk perbaikan)
-  const hasRevisionNote = String(item.notes || '').toLowerCase().includes('revisi');
-  if (roleKey === 'copywriter' && st === 'Revisi Naskah') {
+  const hasSlotRevision = slot?.status === 'revision' || Boolean(slot?.catatanRevisi || slot?.revisionNote);
+  if (roleKey === 'copywriter' && (st === 'Revisi Naskah' || hasSlotRevision)) {
     return { label: 'Revisi', cssClass: 'st-personal-revision' };
   }
-  if (hasRevisionNote && (
+  if (hasSlotRevision && (
     (roleKey === 'editor' && ['Siap Edit', 'Proses Editor'].includes(st)) ||
     (roleKey === 'desainGrafis' && ['Siap Edit', 'Proses Desain Grafis'].includes(st)) ||
     (roleKey === 'talent' && st === 'Proses Talent')
@@ -1043,8 +1043,38 @@ function buildDefaultAssignedTeam(item) {
   };
 }
 
+function normalizeAttachmentItem(att) {
+  if (!att || typeof att !== 'object') return null;
+  const id = String(att.id || att.mediaId || '').trim();
+  const name = String(att.name || att.mediaName || '').trim();
+  if (!id && !name) return null;
+  return {
+    id,
+    name: name || 'File Media',
+    category: String(att.category || att.mediaCategory || 'Video'),
+    sizeLabel: String(att.sizeLabel || att.mediaSizeLabel || ''),
+    mimeType: String(att.mimeType || ''),
+  };
+}
+
 function normalizeSlotObject(slot, fallbackEnabled = false, fallbackAssignee = '') {
   const s = slot && typeof slot === 'object' ? slot : {};
+  let attachments = Array.isArray(s.attachments)
+    ? s.attachments.map(normalizeAttachmentItem).filter(Boolean)
+    : [];
+  const legacyId = String(s.mediaId || '').trim();
+  const legacyName = String(s.mediaName || '').trim();
+  if (attachments.length === 0 && (legacyId || legacyName)) {
+    attachments = [{
+      id: legacyId,
+      name: legacyName || 'File Media',
+      category: String(s.mediaCategory || 'Video'),
+      sizeLabel: String(s.mediaSizeLabel || ''),
+      mimeType: '',
+    }];
+  }
+  const firstAtt = attachments[0] || null;
+  const revText = String(s.catatanRevisi ?? s.revisionNote ?? '');
   return {
     enabled: Boolean(s.enabled ?? fallbackEnabled),
     assignee: String(s.assignee ?? fallbackAssignee ?? ''),
@@ -1052,14 +1082,17 @@ function normalizeSlotObject(slot, fallbackEnabled = false, fallbackAssignee = '
     status: s.status || '',
     deliverable: String(s.deliverable || ''),
     linkUrl: String(s.linkUrl || ''),
-    mediaId: String(s.mediaId || ''),
-    mediaName: String(s.mediaName || ''),
-    mediaCategory: String(s.mediaCategory || ''),
+    attachments,
+    mediaId: firstAtt ? firstAtt.id : String(s.mediaId || ''),
+    mediaName: firstAtt ? firstAtt.name : String(s.mediaName || ''),
+    mediaCategory: firstAtt ? firstAtt.category : String(s.mediaCategory || ''),
+    mediaSizeLabel: firstAtt ? firstAtt.sizeLabel : String(s.mediaSizeLabel || ''),
     urgency: URGENCY_LEVELS.includes(s.urgency) ? s.urgency : 'Biasa',
     targetMode: s.targetMode === 'direct' ? 'direct' : 'ketua',
     directTargetKey: String(s.directTargetKey || ''),
     directTargetAssignee: String(s.directTargetAssignee || ''),
-    revisionNote: String(s.revisionNote || ''),
+    revisionNote: revText,
+    catatanRevisi: revText,
   };
 }
 
@@ -1112,9 +1145,11 @@ function hydrateInitialSlotStatuses(item) {
   if (st === 'Revisi Naskah') {
     enabledDefs.forEach((d, idx) => {
       if (d.key === 'copywriter' || idx === 0) {
+        const revMsg = item.assignedTeam[d.key].catatanRevisi || item.assignedTeam[d.key].revisionNote || 'Perlu perbaikan naskah sesuai arahan Ketua Tim.';
         item.assignedTeam[d.key].status = 'revision';
         item.assignedTeam[d.key].done = false;
-        item.assignedTeam[d.key].revisionNote = item.notes || 'Perlu perbaikan naskah sesuai arahan Ketua Tim.';
+        item.assignedTeam[d.key].revisionNote = revMsg;
+        item.assignedTeam[d.key].catatanRevisi = revMsg;
       } else {
         item.assignedTeam[d.key].status = 'locked';
         item.assignedTeam[d.key].done = false;
@@ -1144,6 +1179,21 @@ function normalizeContentItem(item) {
   }
   TEAM_ROLE_DEFS.forEach(d => {
     item.assignedTeam[d.key] = normalizeSlotObject(item.assignedTeam[d.key]);
+  });
+  if (item.brief_arahan === undefined) {
+    item.brief_arahan = String(item.notes || '').trim();
+  }
+  if (!item.catatanRevisi || typeof item.catatanRevisi !== 'object') {
+    item.catatanRevisi = {};
+  }
+  TEAM_ROLE_DEFS.forEach(d => {
+    const sl = item.assignedTeam[d.key];
+    const rev = String(sl?.catatanRevisi || sl?.revisionNote || item.catatanRevisi[d.key] || '').trim();
+    if (sl) {
+      sl.catatanRevisi = rev;
+      sl.revisionNote = rev;
+    }
+    item.catatanRevisi[d.key] = rev;
   });
   if (item.inspirationUrl === undefined) {
     item.inspirationUrl = item.rawFootageUrl
@@ -1365,7 +1415,9 @@ export function syncDerivedArrays() {
       inspirationUrl: item.inspirationUrl || '',
       rawFootageUrl: item.rawFootageUrl || '',
       outputUrl: item.outputUrl || '',
-      notes: item.notes || '',
+      brief_arahan: item.brief_arahan ?? item.notes ?? '',
+      catatanRevisi: item.catatanRevisi || {},
+      notes: item.brief_arahan ?? item.notes ?? '',
       isOverdue: Boolean(item.isOverdue),
     };
   });
@@ -1445,7 +1497,9 @@ export function syncDerivedArrays() {
       inspirationUrl: item.inspirationUrl || '',
       rawFootageUrl: item.rawFootageUrl || '',
       outputUrl: item.outputUrl || '',
-      notes: item.notes || '',
+      brief_arahan: item.brief_arahan ?? item.notes ?? '',
+      catatanRevisi: item.catatanRevisi || {},
+      notes: item.brief_arahan ?? item.notes ?? '',
       isOverdue: Boolean(item.isOverdue),
     };
   });
@@ -1648,13 +1702,218 @@ function formatNowClock() {
   }
 }
 
+const INITIAL_CHAT_GROUPS = [
+  {
+    id: 'grp-doc-event',
+    name: 'Tim Dokumentasi Event',
+    description: 'Koordinasi liputan foto, video mentah, dan audio dokumentasi kajian/event YMQ.',
+    memberEmails: ['ketua@tim.com', 'copywriter@tim.com', 'talent@tim.com', 'editor@tim.com', 'desain@tim.com'],
+    createdBy: 'Helza',
+    createdAt: 'Hari ini',
+  },
+];
+
+export let chatGroups = deepClone(INITIAL_CHAT_GROUPS);
+
+export function getAllChatContacts() {
+  const list = [];
+  const seenEmails = new Set();
+  const seenNames = new Set();
+
+  // 1. Semua anggota aktif dari usersData
+  usersData
+    .filter(u => u.status === MEMBER_STATUSES.ACTIVE)
+    .forEach(u => {
+      const email = String(u.email || '').trim().toLowerCase();
+      if (!email || seenEmails.has(email)) return;
+      seenEmails.add(email);
+      seenNames.add(String(u.name || '').trim().toLowerCase());
+      list.push({
+        id: u.id,
+        name: u.name,
+        email,
+        initials: u.initials || initialsFromName(u.name),
+        role: u.role,
+        avatarClass: u.avatarClass || 'av-sand',
+      });
+    });
+
+  // 2. Lengkapi dari roster divisi (Dendi, Udin, Dinda, Alya Kartika, dll.) agar bisa di-DM 1-on-1 & dimasukkan ke grup
+  const roleMap = {
+    copywriter: { role: ROLES.COPYWRITER, av: 'av-sage' },
+    talent: { role: ROLES.TALENT, av: 'av-sand' },
+    editor: { role: ROLES.EDITOR, av: 'av-lav' },
+    desainGrafis: { role: ROLES.DESAIN_GRAFIS, av: 'av-taupe' },
+  };
+  Object.keys(roleMap).forEach(rk => {
+    const people = getPeopleForRoleKey(rk);
+    people.forEach(personName => {
+      const cleanName = String(personName || '').trim();
+      const lowerName = cleanName.toLowerCase();
+      if (!cleanName || seenNames.has(lowerName)) return;
+      const slug = lowerName.replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'anggota';
+      const email = `${slug}@tim.com`;
+      if (seenEmails.has(email)) return;
+      seenEmails.add(email);
+      seenNames.add(lowerName);
+      list.push({
+        id: `contact-${slug}`,
+        name: cleanName,
+        email,
+        initials: initialsFromName(cleanName),
+        role: roleMap[rk].role,
+        avatarClass: roleMap[rk].av,
+      });
+    });
+  });
+
+  return list;
+}
+
+export function getDmChannelId(emailA, emailB) {
+  const a = String(emailA || '').trim().toLowerCase();
+  const b = String(emailB || '').trim().toLowerCase();
+  if (!a || !b) return '';
+  const pair = [a, b].sort();
+  return `dm::${pair[0]}__${pair[1]}`;
+}
+
+export function parseDmEmails(channelId) {
+  const raw = String(channelId || '');
+  if (!raw.startsWith('dm::')) return null;
+  const parts = raw.slice(4).split('__');
+  if (parts.length !== 2) return null;
+  return [parts[0].toLowerCase(), parts[1].toLowerCase()];
+}
+
+export function getVisibleChatGroups(userEmail = null) {
+  const email = String(userEmail || currentUser?.email || '').trim().toLowerCase();
+  if (!email) return chatGroups;
+  return chatGroups.filter(g => {
+    const members = Array.isArray(g.memberEmails) ? g.memberEmails.map(e => e.toLowerCase()) : [];
+    return members.length === 0 || members.includes(email) || currentUser?.role === ROLES.KETUA_TIM;
+  });
+}
+
+export function createChatGroup({ name, memberEmails = [], description = '' }) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName || cleanName.length < 2) {
+    return { ok: false, error: 'Nama grup wajib diisi (minimal 2 karakter).' };
+  }
+  const user = getCurrentUser();
+  const myEmail = String(user?.email || '').trim().toLowerCase();
+  const uniqueMembers = new Set(
+    (Array.isArray(memberEmails) ? memberEmails : [])
+      .map(e => String(e || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (myEmail) uniqueMembers.add(myEmail);
+  if (uniqueMembers.size < 2) {
+    return { ok: false, error: 'Pilih minimal 1 anggota tim lain untuk dimasukkan ke grup.' };
+  }
+
+  const group = {
+    id: `grp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    name: cleanName,
+    description: String(description || `Grup diskusi kolaborasi (${uniqueMembers.size} anggota).`).trim(),
+    memberEmails: [...uniqueMembers],
+    createdBy: user?.name || 'Tim Kreatif',
+    createdAt: formatNowClock(),
+  };
+
+  chatGroups.push(group);
+
+  // Tambahkan pesan pembuka otomatis agar grup langsung aktif
+  if (user) {
+    chatMessages.push({
+      id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      channelId: group.id,
+      senderId: user.id || 'u-active',
+      senderName: user.name || 'Anggota Tim',
+      senderEmail: myEmail,
+      senderInitials: user.avatar || initialsFromName(user.name),
+      senderRole: user.role || ROLES.KETUA_TIM,
+      senderAvatarClass: user.avatarClass || 'av-sand',
+      text: `Grup "${cleanName}" telah dibuat bersama ${uniqueMembers.size} anggota tim. Silakan mulai koordinasi di sini!`,
+      timestamp: formatNowClock(),
+      readByEmails: [myEmail],
+    });
+  }
+
+  saveChatState();
+  return { ok: true, group };
+}
+
+export function getChatRoomMeta(roomId, viewerEmail = null) {
+  const email = String(viewerEmail || currentUser?.email || '').trim().toLowerCase();
+  const contacts = getAllChatContacts();
+
+  const ch = chatChannels.find(c => c.id === roomId);
+  if (ch) {
+    return {
+      id: ch.id,
+      kind: 'channel',
+      name: ch.name,
+      title: ch.title,
+      description: ch.description,
+      participants: contacts.slice(0, 6),
+    };
+  }
+
+  const grp = chatGroups.find(g => g.id === roomId);
+  if (grp) {
+    const memberSet = new Set((grp.memberEmails || []).map(e => e.toLowerCase()));
+    const participants = contacts.filter(c => memberSet.has(c.email));
+    return {
+      id: grp.id,
+      kind: 'group',
+      name: grp.name,
+      title: `${participants.length || grp.memberEmails.length} anggota`,
+      description: grp.description || `Grup diskusi · ${participants.map(p => p.name.split(' ')[0]).join(', ')}`,
+      participants,
+    };
+  }
+
+  const dmPair = parseDmEmails(roomId);
+  if (dmPair) {
+    const otherEmail = dmPair.find(e => e !== email) || dmPair[0];
+    const partner = contacts.find(c => c.email === otherEmail) || {
+      name: otherEmail.split('@')[0],
+      email: otherEmail,
+      initials: initialsFromName(otherEmail),
+      role: 'Anggota Tim',
+      avatarClass: 'av-lav',
+    };
+    const selfContact = contacts.find(c => c.email === email);
+    return {
+      id: roomId,
+      kind: 'dm',
+      name: partner.name,
+      title: `Pesan Pribadi · ${partner.role}`,
+      description: `Obrolan pribadi 1-on-1 dengan ${partner.name} (${partner.role})`,
+      partner,
+      participants: [selfContact, partner].filter(Boolean),
+    };
+  }
+
+  return {
+    id: chatChannels[0].id,
+    kind: 'channel',
+    name: chatChannels[0].name,
+    title: chatChannels[0].title,
+    description: chatChannels[0].description,
+    participants: contacts.slice(0, 6),
+  };
+}
+
 export function saveChatState() {
   const storage = getSafeStorage();
   if (!storage) return;
   try {
     storage.setItem(STORAGE_CHAT_KEY, JSON.stringify({
-      v: 1,
+      v: 2,
       messages: chatMessages,
+      groups: chatGroups,
     }));
   } catch {
     // Abaikan kuota penuh pada mode demo
@@ -1670,6 +1929,16 @@ export function getUnreadChatCount(userEmail = null, channelId = null) {
   if (!email) return 0;
   return chatMessages.filter(m => {
     if (channelId && m.channelId !== channelId) return false;
+    // Pastikan DM hanya dihitung untuk dua peserta terkait
+    const dmPair = parseDmEmails(m.channelId);
+    if (dmPair && !dmPair.includes(email)) return false;
+    // Pastikan grup hanya dihitung untuk anggotanya (atau Ketua Tim)
+    const grp = chatGroups.find(g => g.id === m.channelId);
+    if (grp && Array.isArray(grp.memberEmails) && grp.memberEmails.length > 0) {
+      if (!grp.memberEmails.map(e => e.toLowerCase()).includes(email) && currentUser?.role !== ROLES.KETUA_TIM) {
+        return false;
+      }
+    }
     const readers = Array.isArray(m.readByEmails) ? m.readByEmails : [];
     return !readers.includes(email);
   }).length;
@@ -1694,7 +1963,10 @@ export function markChannelAsRead(channelId, userEmail = null) {
 export function sendChatMessage({ channelId, text }) {
   const user = getCurrentUser();
   const cleanText = String(text || '').trim();
-  const validChannel = chatChannels.some(c => c.id === channelId) ? channelId : chatChannels[0].id;
+  const isKnownChannel = chatChannels.some(c => c.id === channelId);
+  const isKnownGroup = chatGroups.some(g => g.id === channelId);
+  const isValidDm = Boolean(parseDmEmails(channelId));
+  const validChannel = (isKnownChannel || isKnownGroup || isValidDm) ? channelId : chatChannels[0].id;
   if (!user || !cleanText) return null;
 
   const email = String(user.email || '').trim().toLowerCase();
@@ -1811,8 +2083,11 @@ export function hydrateFromStorage() {
       const rawChat = storage.getItem(STORAGE_CHAT_KEY);
       if (rawChat) {
         const parsedChat = JSON.parse(rawChat);
-        if (parsedChat && parsedChat.v === 1 && Array.isArray(parsedChat.messages) && parsedChat.messages.length > 0) {
+        if (parsedChat && (parsedChat.v === 1 || parsedChat.v === 2) && Array.isArray(parsedChat.messages) && parsedChat.messages.length > 0) {
           replaceArrayInPlace(chatMessages, parsedChat.messages);
+        }
+        if (parsedChat && Array.isArray(parsedChat.groups) && parsedChat.groups.length > 0) {
+          replaceArrayInPlace(chatGroups, parsedChat.groups);
         }
       }
 
@@ -2010,6 +2285,7 @@ export function submitRoleWorkFlexible({
   script = '',
   caption = '',
   linkUrl = '',
+  attachments = null,
   mediaId = '',
   mediaName = '',
   mediaCategory = '',
@@ -2041,13 +2317,31 @@ export function submitRoleWorkFlexible({
     slot.deliverable = `${cleanScript ? `Script: ${cleanScript}` : ''}${cleanScript && cleanCaption ? '\n' : ''}${cleanCaption ? `Caption: ${cleanCaption}` : ''}`;
   } else {
     slot.linkUrl = cleanLink;
-    if (mediaId) {
-      slot.mediaId = mediaId;
-      slot.mediaName = mediaName || 'File Media';
-      slot.mediaCategory = mediaCategory || 'Video';
-      slot.mediaSizeLabel = mediaSizeLabel || '';
+    if (Array.isArray(attachments)) {
+      slot.attachments = attachments.map(normalizeAttachmentItem).filter(Boolean);
+    } else if (mediaId) {
+      const nextAtt = normalizeAttachmentItem({
+        id: mediaId,
+        name: mediaName || 'File Media',
+        category: mediaCategory || 'Video',
+        sizeLabel: mediaSizeLabel || '',
+      });
+      if (!Array.isArray(slot.attachments)) slot.attachments = [];
+      if (nextAtt && !slot.attachments.some(a => a.id && a.id === nextAtt.id)) {
+        slot.attachments.push(nextAtt);
+      }
     }
-    slot.deliverable = cleanLink || (slot.mediaName ? `File: ${slot.mediaName}` : slot.deliverable);
+    const firstAtt = slot.attachments?.[0] || null;
+    slot.mediaId = firstAtt ? firstAtt.id : '';
+    slot.mediaName = firstAtt ? firstAtt.name : '';
+    slot.mediaCategory = firstAtt ? firstAtt.category : '';
+    slot.mediaSizeLabel = firstAtt ? firstAtt.sizeLabel : '';
+
+    const attCount = slot.attachments?.length || 0;
+    slot.deliverable = cleanLink
+      || (attCount > 1
+        ? `${attCount} file media (${firstAtt.name}, +${attCount - 1} lainnya)`
+        : (firstAtt ? `File: ${firstAtt.name}` : slot.deliverable));
 
     if (roleKey === 'talent') {
       if (cleanLink) item.rawFootageUrl = cleanLink;
@@ -2058,6 +2352,8 @@ export function submitRoleWorkFlexible({
 
   slot.urgency = safeUrgency;
   slot.revisionNote = '';
+  slot.catatanRevisi = '';
+  if (item.catatanRevisi) item.catatanRevisi[roleKey] = '';
   slot.targetMode = targetMode === 'direct' ? 'direct' : 'ketua';
 
   // Selalu masuk pantauan Ketua Tim agar Ketua dapat memantau urgensi, ACC, Undo, atau Revisi (+ Recall)
@@ -2198,18 +2494,25 @@ export function ketuaApproveStage({ id, roleKey }) {
       if (sl?.enabled) {
         sl.status = 'done';
         sl.done = true;
-        if (sl.mediaId) {
+        sl.revisionNote = '';
+        sl.catatanRevisi = '';
+        if (item.catatanRevisi) item.catatanRevisi[d.key] = '';
+        const slotFiles = Array.isArray(sl.attachments) && sl.attachments.length > 0
+          ? sl.attachments
+          : (sl.mediaId ? [{ id: sl.mediaId, name: sl.mediaName, category: sl.mediaCategory, sizeLabel: sl.mediaSizeLabel }] : []);
+        slotFiles.forEach(att => {
+          if (!att?.id) return;
           registerApprovedMediaAsset({
-            mediaId: sl.mediaId,
-            name: sl.mediaName || `${d.label}_${item.title}`,
-            category: sl.mediaCategory || 'Video',
-            sizeLabel: sl.mediaSizeLabel || 'Media IndexedDB',
+            mediaId: att.id,
+            name: att.name || `${d.label}_${item.title}`,
+            category: att.category || 'Video',
+            sizeLabel: att.sizeLabel || 'Media IndexedDB',
             project: item.title,
             uploader: sl.assignee || d.label,
             uploaderInitials: initialsFromName(sl.assignee || d.label),
             url: sl.linkUrl || '#',
           });
-        }
+        });
       }
     });
     item.pendingChairmanReviewRole = '';
@@ -2285,19 +2588,27 @@ export function ketuaApproveStage({ id, roleKey }) {
   slot.status = 'done';
   slot.done = true;
   slot.revisionNote = '';
+  slot.catatanRevisi = '';
+  if (item.catatanRevisi) item.catatanRevisi[roleKey] = '';
 
-  // Sinkronkan file media IndexedDB yang di-ACC ke menu Aset & File
-  if (slot.mediaId) {
+  // Sinkronkan SELURUH file media IndexedDB (batch attachments[]) yang di-ACC ke menu Aset & File
+  const approvedFiles = Array.isArray(slot.attachments) && slot.attachments.length > 0
+    ? slot.attachments
+    : (slot.mediaId ? [{ id: slot.mediaId, name: slot.mediaName, category: slot.mediaCategory, sizeLabel: slot.mediaSizeLabel }] : []);
+  if (approvedFiles.length > 0) {
     approveMediaForContent(item.id, roleKey).catch(() => {});
-    registerApprovedMediaAsset({
-      mediaId: slot.mediaId,
-      name: slot.mediaName || `${def.label}_${item.title}`,
-      category: slot.mediaCategory || 'Video',
-      sizeLabel: slot.mediaSizeLabel || 'Media IndexedDB',
-      project: item.title,
-      uploader: slot.assignee || def.label,
-      uploaderInitials: initialsFromName(slot.assignee || def.label),
-      url: slot.linkUrl || '#',
+    approvedFiles.forEach(att => {
+      if (!att?.id) return;
+      registerApprovedMediaAsset({
+        mediaId: att.id,
+        name: att.name || `${def.label}_${item.title}`,
+        category: att.category || 'Video',
+        sizeLabel: att.sizeLabel || 'Media IndexedDB',
+        project: item.title,
+        uploader: slot.assignee || def.label,
+        uploaderInitials: initialsFromName(slot.assignee || def.label),
+        url: slot.linkUrl || '#',
+      });
     });
   }
 
@@ -2539,12 +2850,16 @@ export function ketuaReviseStage({ id, roleKey, revisionNote }) {
     return { ok: false, error: 'Divisi tujuan revisi tidak ditemukan.' };
   }
 
-  // 1. Kembalikan ke kolom Revisi milik divisi pengirim
+  // 1. Kembalikan ke kolom Revisi milik divisi pengirim (HANYA simpan ke catatanRevisi milik peran terkait — JANGAN pernah timpa brief_arahan!)
   slot.status = 'revision';
   slot.done = false;
   slot.revisionNote = cleanNote;
+  slot.catatanRevisi = cleanNote;
+  if (!item.catatanRevisi || typeof item.catatanRevisi !== 'object') item.catatanRevisi = {};
+  item.catatanRevisi[targetKey] = cleanNote;
   const previousDirectTarget = slot.directTargetKey;
   slot.directTargetKey = '';
+  slot.directTargetAssignee = '';
 
   // 2. Mekanisme Tarik Otomatis (RECALL) dari semua divisi downstream yang terlanjur menerima estafet
   const curIdx = TEAM_ROLE_DEFS.findIndex(d => d.key === targetKey);
@@ -2578,9 +2893,8 @@ export function ketuaReviseStage({ id, roleKey, revisionNote }) {
     }
   });
 
-  // 3. Notifikasi merah ke divisi yang harus merevisi
+  // 3. Notifikasi merah ke divisi yang harus merevisi (brief_arahan & notes asli tetap UTUH tidak berubah!)
   item.status = targetKey === 'copywriter' ? 'Revisi Naskah' : def.statusLabel;
-  item.notes = `Revisi Ketua Tim: ${cleanNote}`;
   item.pendingChairmanReviewRole = '';
   item.submissionUrgency = 'Biasa';
 
@@ -2718,7 +3032,9 @@ export function createContentItem({
     inspirationUrl: String(inspirationUrl || '').trim(),
     rawFootageUrl: String(rawFootageUrl || '').trim(),
     outputUrl: '',
+    brief_arahan: String(notes || '').trim(),
     notes: String(notes || '').trim(),
+    catatanRevisi: { copywriter: '', talent: '', editor: '', desainGrafis: '' },
     isOverdue: false,
   };
 
@@ -2802,11 +3118,20 @@ export function deleteContentItem(id) {
 export function rejectScheduleProposal(id, note = '') {
   const item = contentItems.find(c => c.id === id);
   if (!item) return null;
+  normalizeContentItem(item);
   const actor = getCurrentUser();
   const cleanNote = String(note || '').trim();
   item.status = 'Revisi Naskah';
   if (cleanNote) {
-    item.notes = `Revisi Ide (Ketua Tim): ${cleanNote}`;
+    const revTarget = TEAM_ROLE_DEFS.find(d => item.assignedTeam?.[d.key]?.enabled)?.key || 'copywriter';
+    if (item.assignedTeam?.[revTarget]) {
+      item.assignedTeam[revTarget].status = 'revision';
+      item.assignedTeam[revTarget].done = false;
+      item.assignedTeam[revTarget].catatanRevisi = cleanNote;
+      item.assignedTeam[revTarget].revisionNote = cleanNote;
+    }
+    if (!item.catatanRevisi || typeof item.catatanRevisi !== 'object') item.catatanRevisi = {};
+    item.catatanRevisi[revTarget] = cleanNote;
   }
   pushActivityAndNotification({
     actor,
@@ -2972,14 +3297,25 @@ export function reviewByKetuaTim({ id, decision, revisionTarget = 'editor', revi
       notifRoute: 'Kalender konten',
     });
   } else if (decision === 'request_revision') {
+    normalizeContentItem(item);
     const cleanNote = String(revisionNotes || '').trim();
-    if (cleanNote) item.notes = `Revisi Ketua Tim: ${cleanNote}`;
-    if (revisionTarget === 'copywriter') {
+    const revKey = revisionTarget === 'copywriter' ? 'copywriter' : 'editor';
+    if (revKey === 'copywriter') {
       item.status = 'Revisi Naskah';
-      if (item.assignedTeam?.copywriter) item.assignedTeam.copywriter.done = false;
     } else {
       item.status = 'Siap Edit';
-      if (item.assignedTeam?.editor) item.assignedTeam.editor.done = false;
+    }
+    if (item.assignedTeam?.[revKey]) {
+      item.assignedTeam[revKey].done = false;
+      item.assignedTeam[revKey].status = 'revision';
+      if (cleanNote) {
+        item.assignedTeam[revKey].catatanRevisi = cleanNote;
+        item.assignedTeam[revKey].revisionNote = cleanNote;
+      }
+    }
+    if (cleanNote) {
+      if (!item.catatanRevisi || typeof item.catatanRevisi !== 'object') item.catatanRevisi = {};
+      item.catatanRevisi[revKey] = cleanNote;
     }
     pushActivityAndNotification({
       actor,
@@ -3029,7 +3365,10 @@ export function updateContentByKetua({
   if (assigneeEditor !== undefined) item.assigneeEditor = assigneeEditor;
   if (rawFootageUrl !== undefined) item.rawFootageUrl = String(rawFootageUrl).trim();
   if (outputUrl !== undefined) item.outputUrl = String(outputUrl).trim();
-  if (notes !== undefined) item.notes = String(notes).trim();
+  if (notes !== undefined) {
+    item.brief_arahan = String(notes).trim();
+    item.notes = String(notes).trim();
+  }
   if (status !== undefined && STATUS_TO_META[status]) item.status = status;
   if (isOverdue !== undefined) item.isOverdue = Boolean(isOverdue);
 
