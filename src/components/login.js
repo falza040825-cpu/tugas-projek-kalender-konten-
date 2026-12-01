@@ -763,14 +763,30 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     const NATIVE_W = 1150;
     const NATIVE_H = 685;
 
+    // Mobile (< 768px): Mode kartu 1-kolom vertikal penuh tanpa transform scale / tanpa kunci layar
+    if (vw < 768) {
+      stageEl.style.setProperty('--desk-scale', '1');
+      stageEl.style.setProperty('--mobile-desk-lift', '0px');
+      authUiState.lampOn = true;
+      authUiState.laptopOpen = true;
+      authUiState.screenAwake = true;
+      stageEl.classList.add('is-lit', 'is-laptop-open', 'is-screen-awake');
+      stageEl.classList.remove('is-dark', 'is-screen-focused');
+      stageEl.setAttribute('data-lamp-on', 'true');
+      stageEl.setAttribute('data-laptop-open', 'true');
+      stageEl.setAttribute('data-screen-focused', 'false');
+      lidEl?.setAttribute('aria-hidden', 'false');
+      return;
+    }
+
+    // Tablet (768px – 1160px): Skalakan adegan meja 2-kolom secara proporsional
     if (vw <= 1160) {
-      const scaleW = Math.max(0.24, (vw - 12) / NATIVE_W);
-      const scaleH = Math.max(0.24, (vh - 36) / NATIVE_H);
+      const scaleW = Math.max(0.55, (vw - 16) / NATIVE_W);
+      const scaleH = Math.max(0.55, (vh - 36) / NATIVE_H);
       const deskScale = Math.min(1, scaleW, scaleH);
       const scaledH = NATIVE_H * deskScale;
-      // Posisikan meja kerja & adegan secara simetris di tengah layar HP portrait
       const liftPx = vh > scaledH + 80
-        ? Math.round(Math.min(vh * 0.28, (vh - scaledH) * 0.44))
+        ? Math.round(Math.min(vh * 0.24, (vh - scaledH) * 0.42))
         : 0;
 
       stageEl.style.setProperty('--desk-scale', deskScale.toFixed(4));
@@ -790,7 +806,10 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
-    // Mode HP & Tablet (<= 980px): Zoom-in halus tepat ke layar laptop 2-kolom agar nyaman diketik
+    // Mobile (< 768px): Jangan aktifkan zoom/translate agar form 1-kolom tetap stabil & bisa di-scroll saat keyboard terbuka
+    if (vw < 768) return;
+
+    // Tablet (768px – 980px): Zoom-in halus ke layar laptop 2-kolom
     if (vw <= 980) {
       const NATIVE_LAPTOP_W = 740;
       const NATIVE_LAPTOP_H = 490;
