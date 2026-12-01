@@ -383,11 +383,15 @@ function renderPipelineStats(items, role) {
     <div class="pip-stats pip-stats-grid-member">
       <div class="pip-stat-item">
         <span class="pip-stat-val" style="color:var(--color-sand-ink);">${todoCount}</span>
-        <span class="pip-stat-label">Belum Diproses (Tugas Baru)</span>
+        <span class="pip-stat-label">Belum Proses</span>
       </div>
       <div class="pip-stat-item">
         <span class="pip-stat-val" style="color:#60A5FA;">${inProgressCount}</span>
-        <span class="pip-stat-label">Sedang Diproses (${waitCount} ACC · ${revCount} Revisi)</span>
+        <span class="pip-stat-label">Sedang Proses</span>
+      </div>
+      <div class="pip-stat-item">
+        <span class="pip-stat-val" style="color:#FDA4AF;">${revCount}</span>
+        <span class="pip-stat-label">Revisi</span>
       </div>
       <div class="pip-stat-item">
         <span class="pip-stat-val" style="color:var(--color-sage-ink);">${doneCount}</span>
