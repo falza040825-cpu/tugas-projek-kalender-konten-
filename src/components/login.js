@@ -754,18 +754,79 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     colorPillBtn?.setAttribute('aria-label', `Warna cahaya aktif: ${theme.name}. Klik untuk ganti warna.`);
   };
 
+  const sceneEl = document.querySelector('.desk-scene');
+
+  const syncResponsiveDeskScale = () => {
+    if (!stageEl || typeof window === 'undefined') return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const NATIVE_W = 1150;
+    const NATIVE_H = 685;
+
+    if (vw <= 1160) {
+      const scaleW = Math.max(0.24, (vw - 12) / NATIVE_W);
+      const scaleH = Math.max(0.24, (vh - 36) / NATIVE_H);
+      const deskScale = Math.min(1, scaleW, scaleH);
+      const scaledH = NATIVE_H * deskScale;
+      // Posisikan meja kerja & adegan secara simetris di tengah layar HP portrait
+      const liftPx = vh > scaledH + 80
+        ? Math.round(Math.min(vh * 0.28, (vh - scaledH) * 0.44))
+        : 0;
+
+      stageEl.style.setProperty('--desk-scale', deskScale.toFixed(4));
+      stageEl.style.setProperty('--mobile-desk-lift', `${liftPx}px`);
+    } else {
+      stageEl.style.setProperty('--desk-scale', '1');
+      stageEl.style.setProperty('--mobile-desk-lift', '0px');
+    }
+  };
+
+  syncResponsiveDeskScale();
+
   const enterScreenFocusMode = () => {
     if (!authUiState.screenAwake || !authUiState.laptopOpen || authUiState.screenFocused) return;
     if (!stageEl || !lidEl) return;
-    // Nonaktifkan zoom-in pop-out pada layar HP (<= 768px) agar form tidak terpotong tepi layar
-    if (typeof window !== 'undefined' && window.innerWidth <= 768) return;
+
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+
+    // Mode HP & Tablet (<= 980px): Zoom-in halus tepat ke layar laptop 2-kolom agar nyaman diketik
+    if (vw <= 980) {
+      const NATIVE_LAPTOP_W = 740;
+      const NATIVE_LAPTOP_H = 490;
+      const focusScale = Math.min(
+        0.96,
+        Math.max(0.36, Math.min((vw * 0.94) / NATIVE_LAPTOP_W, (vh * 0.56) / NATIVE_LAPTOP_H))
+      );
+
+      // Pusatkan area layar laptop (kolom kanan pada .desk-scene 1150px) ke tengah viewport
+      let offsetFromSceneCenter = 186;
+      if (sceneEl && lidEl) {
+        const sRect = sceneEl.getBoundingClientRect();
+        const lRect = lidEl.getBoundingClientRect();
+        const curScale = parseFloat(stageEl.style.getPropertyValue('--desk-scale')) || 1;
+        if (sRect.width > 0 && lRect.width > 0 && curScale > 0) {
+          offsetFromSceneCenter = ((lRect.left + lRect.width / 2) - (sRect.left + sRect.width / 2)) / curScale;
+        }
+      }
+
+      const focusTx = Math.round(-offsetFromSceneCenter * focusScale);
+      const focusTy = Math.round(Math.min(-8, -(vh * 0.04)));
+
+      stageEl.style.setProperty('--mobile-focus-scale', focusScale.toFixed(4));
+      stageEl.style.setProperty('--mobile-focus-tx', `${focusTx}px`);
+      stageEl.style.setProperty('--mobile-focus-ty', `${focusTy}px`);
+
+      authUiState.screenFocused = true;
+      stageEl.classList.add('is-screen-focused');
+      stageEl.setAttribute('data-screen-focused', 'true');
+      return;
+    }
 
     try {
       const rect = lidEl.getBoundingClientRect();
       const screenRect = slidingContainer?.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && typeof window !== 'undefined') {
-        const vw = window.innerWidth;
-        const vh = window.innerHeight;
         const bezelExtraH = screenRect ? Math.max(24, rect.height - screenRect.height) : 30;
         const targetW = Math.round(Math.min(880, vw * 0.92));
         const targetScreenH = Math.round(Math.min(500, Math.max(410, vh * 0.80 - bezelExtraH)));
@@ -906,12 +967,35 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     }
   };
 
-  // ── Screen Focus Mode Triggers (focusin / input / typing keydown) & Exit on Enter ──
+  let mobileBlurTimer = null;
+
+  // ── Screen Focus Mode Triggers (focusin / input / typing keydown) & Auto-Restore on Blur (Mobile) ──
   slidingContainer?.addEventListener('focusin', (e) => {
+    if (mobileBlurTimer) {
+      clearTimeout(mobileBlurTimer);
+      mobileBlurTimer = null;
+    }
     const target = e.target;
     if (target instanceof HTMLElement && target.matches('input.slide-input')) {
       enterScreenFocusMode();
     }
+  });
+
+  slidingContainer?.addEventListener('focusout', () => {
+    if (typeof window === 'undefined' || window.innerWidth > 980) return;
+    if (!authUiState.screenFocused) return;
+    if (mobileBlurTimer) clearTimeout(mobileBlurTimer);
+    mobileBlurTimer = setTimeout(() => {
+      const active = document.activeElement;
+      const stillInScreen = Boolean(
+        active instanceof HTMLElement &&
+        slidingContainer?.contains(active) &&
+        active.matches('input.slide-input, button.slide-vis-btn, button.slide-submit-btn')
+      );
+      if (!stillInScreen) {
+        exitScreenFocusMode(false);
+      }
+    }, 150);
   });
 
   slidingContainer?.addEventListener('input', (e) => {
@@ -994,9 +1078,20 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     }
   };
 
+  const handleWindowResize = () => {
+    syncResponsiveDeskScale();
+    if (authUiState.screenFocused && typeof window !== 'undefined' && window.innerWidth <= 980) {
+      authUiState.screenFocused = false;
+      enterScreenFocusMode();
+    }
+  };
+
   document.addEventListener('keydown', handleGlobalKeydown);
+  window.addEventListener('resize', handleWindowResize);
   activeKeydownCleanup = () => {
     document.removeEventListener('keydown', handleGlobalKeydown);
+    window.removeEventListener('resize', handleWindowResize);
+    if (mobileBlurTimer) clearTimeout(mobileBlurTimer);
   };
 
   const cycleLampTheme = () => {

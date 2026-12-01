@@ -115,4 +115,9 @@
   --focus-width:  880px;
   --focus-height: 500px;
   --focus-scale:  1;
+  --desk-scale:          1;
+  --mobile-desk-lift:    0px;
+  --mobile-focus-scale:  1;
+  --mobile-focus-tx:     0px;
+  --mobile-focus-ty:     0px;
 }
