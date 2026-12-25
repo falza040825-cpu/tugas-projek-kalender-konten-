@@ -20,6 +20,11 @@ import {
   ROLES,
 } from '../data/mockData.js';
 import { escapeHtml } from '../utils/helpers.js';
+import {
+  syncChatSendMessage,
+  syncChatCreateGroup,
+  syncChatMarkRead,
+} from '../services/backendSync.js';
 
 const chatUiState = {
   activeChannelId: 'umum-tim',
@@ -485,6 +490,10 @@ function openCreateGroupModal(onCreated, showToast) {
     close();
     chatUiState.activeChannelId = res.group.id;
     chatUiState.floatingTab = 'group';
+    syncChatCreateGroup({
+      name: res.group.name,
+      memberEmails: res.group.memberEmails,
+    }).catch(() => {});
     if (typeof showToast === 'function') {
       showToast(`Grup "${res.group.name}" berhasil dibuat (${res.group.memberEmails.length} anggota)!`);
     }
@@ -835,6 +844,7 @@ export function attachChatPageEvents(rerenderApp, showToast) {
     const curUser = getCurrentUser();
     if (curUser) {
       markChannelAsRead(room.id, curUser.email);
+      syncChatMarkRead(room.id).catch(() => {});
     }
 
     const kindLabel = room.kind === 'dm'
@@ -910,6 +920,7 @@ export function attachChatPageEvents(rerenderApp, showToast) {
       if (inputEl) inputEl.value = '';
       refreshChannelView();
       inputEl?.focus();
+      syncChatSendMessage(chatUiState.activeChannelId, text).catch(() => {});
     } else if (typeof showToast === 'function') {
       showToast('Gagal mengirim pesan: pastikan sesi pengguna aktif.');
     }
@@ -1234,6 +1245,7 @@ export function attachFloatingChatEvents(navigateTo, showToast) {
       if (inputEl) inputEl.value = '';
       refreshMiniFeed();
       inputEl?.focus();
+      syncChatSendMessage(chatUiState.activeChannelId, text).catch(() => {});
     } else if (typeof showToast === 'function') {
       showToast('Gagal mengirim pesan: pastikan sesi pengguna aktif.');
     }

@@ -10,6 +10,10 @@ import {
   saveWorkspaceState,
 } from '../data/mockData.js';
 import { escapeHtml } from '../utils/helpers.js';
+import {
+  syncNotificationRead,
+  syncNotificationsReadAll,
+} from '../services/backendSync.js';
 
 const TYPE_STYLES = {
   deadline: { bg: 'ntf-deadline', label: 'Urgensi / Deadline' },
@@ -120,6 +124,7 @@ export function attachNotificationsEvents(renderApp, showToast) {
       if (notif) {
         notif.read = true;
         saveWorkspaceState();
+        syncNotificationRead(id).catch(() => {});
         renderApp();
       }
     });
@@ -128,6 +133,7 @@ export function attachNotificationsEvents(renderApp, showToast) {
   document.querySelector('#btn-read-all')?.addEventListener('click', () => {
     notificationsData.forEach(n => { n.read = true; });
     saveWorkspaceState();
+    syncNotificationsReadAll().catch(() => {});
     showToast('Semua notifikasi ditandai sudah dibaca.');
     renderApp();
   });
@@ -139,6 +145,7 @@ export function attachNotificationsEvents(renderApp, showToast) {
       if (notif) {
         notif.read = true;
         saveWorkspaceState();
+        syncNotificationRead(id).catch(() => {});
       }
       const route = btn.dataset.route;
       document.dispatchEvent(new CustomEvent('ymq:navigate', { detail: { route } }));

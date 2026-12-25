@@ -52,6 +52,21 @@ import {
   isValidHttpUrl,
   normalizePlatformClass,
 } from '../utils/helpers.js';
+import {
+  syncCreateContent,
+  syncDeleteContent,
+  syncApproveProposal,
+  syncRejectProposal,
+  syncPipelineSubmit,
+  syncPipelineApprove,
+  syncPipelineRevise,
+  syncPipelineUndo,
+  syncPipelinePublish,
+  syncAddPlatform,
+  syncAddCategory,
+  syncAddRoster,
+  syncUploadAssets,
+} from '../services/backendSync.js';
 
 function getMembersByRole(role) {
   return usersData.filter(u => u.status === 'Aktif' && u.role === role);
@@ -165,9 +180,15 @@ export function openDeleteContentConfirmModal(itemId, renderApp, showToast, onAf
     if (e.target.id === 'delete-content-backdrop') close();
   });
 
-  document.querySelector('#confirm-del-content')?.addEventListener('click', () => {
+  document.querySelector('#confirm-del-content')?.addEventListener('click', async () => {
     const res = deleteContentItem(item.id);
     close();
+    if (res?.ok) {
+      const apiRes = await syncDeleteContent(item.id);
+      if (!apiRes.ok && !apiRes.isNetworkError) {
+        showToast(`Dihapus lokal, namun gagal hapus di server: ${apiRes.error}`);
+      }
+    }
     if (!res.ok) {
       showToast(res.error || 'Gagal menghapus konten.');
       return;
@@ -444,7 +465,8 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '2026-10
       lastValidPlatform = saved;
       if (newPlatformInput) newPlatformInput.value = '';
       if (addPlatformRow) addPlatformRow.style.display = 'none';
-      showToast(`Platform "${saved}" disimpan permanen ke localStorage.`);
+      syncAddPlatform(saved).catch(() => {});
+      showToast(`Platform "${saved}" disimpan.`);
     }
   };
 
@@ -480,7 +502,8 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '2026-10
       lastValidCategory = saved;
       if (newCategoryInput) newCategoryInput.value = '';
       if (addCategoryRow) addCategoryRow.style.display = 'none';
-      showToast(`Kategori "${saved}" disimpan permanen ke localStorage.`);
+      syncAddCategory(saved).catch(() => {});
+      showToast(`Kategori "${saved}" disimpan.`);
     }
   };
 
@@ -534,7 +557,8 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '2026-10
         lastValidPerson[def.key] = saved;
         if (addInput) addInput.value = '';
         if (addRow) addRow.style.display = 'none';
-        showToast(`"${saved}" ditambahkan ke daftar ${def.label} (localStorage).`);
+        syncAddRoster(def.key, saved).catch(() => {});
+        showToast(`"${saved}" ditambahkan ke daftar ${def.label}.`);
       }
     };
 
@@ -640,6 +664,11 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '2026-10
     });
 
     closeModal();
+    syncCreateContent(created, { asProposal: !isKetua }).then((apiRes) => {
+      if (!apiRes.ok && !apiRes.isNetworkError) {
+        showToast(`Tersimpan lokal, tetapi gagal sinkron ke server: ${apiRes.error}`);
+      }
+    });
     if (isKetua) {
       showToast(`"${created.title}" berhasil dijadwalkan (${created.status}) dan sinkron ke Alur Produksi.`);
     } else {
@@ -911,6 +940,7 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
       const id = btn.dataset.accApprove;
       const updated = approveScheduleProposal(id);
       if (updated) {
+        syncApproveProposal(id).catch(() => {});
         showToast(`Jadwal "${updated.title}" di-ACC! Masuk ke tahap ${updated.status}.`);
         renderApp();
         openDateScheduleModal(dateStr, renderApp, showToast);
@@ -921,8 +951,10 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
   document.querySelectorAll('[data-acc-reject]').forEach(btn => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.accReject;
-      const updated = rejectScheduleProposal(id, 'Mohon sesuaikan sudut pandang/brief lalu ajukan kembali.');
+      const reason = 'Mohon sesuaikan sudut pandang/brief lalu ajukan kembali.';
+      const updated = rejectScheduleProposal(id, reason);
       if (updated) {
+        syncRejectProposal(id, reason).catch(() => {});
         showToast(`"${updated.title}" dikembalikan untuk revisi ide.`);
         renderApp();
         openDateScheduleModal(dateStr, renderApp, showToast);
@@ -1916,6 +1948,28 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         return;
       }
 
+      if (pendingFiles.length > 0) {
+        syncUploadAssets(pendingFiles, {
+          contentId: item.id,
+          roleKey,
+          project: item.title,
+        }).catch(() => {});
+      }
+      syncPipelineSubmit(item.id, {
+        role_key: roleKey,
+        script_text: payload.script || '',
+        caption_text: payload.caption || '',
+        link_url: payload.linkUrl || '',
+        target_mode: payload.targetMode,
+        direct_target_key: payload.directTargetKey || '',
+        direct_target_assignee: payload.directTargetAssignee || '',
+        urgency: payload.urgency,
+      }).then((apiRes) => {
+        if (!apiRes.ok && !apiRes.isNetworkError) {
+          showToast(`Tersimpan lokal, namun gagal sinkron ke server: ${apiRes.error}`);
+        }
+      });
+
       closeModal();
       const targetDef = directTargetKey ? TEAM_ROLE_DEFS.find(d => d.key === directTargetKey) : null;
       const targetPersonLabel = directTargetAssignee || targetDef?.label || '';
@@ -1944,6 +1998,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         showToast(res.error || 'Tidak dapat mengembalikan alur.');
         return;
       }
+      syncPipelineUndo(item.id).catch(() => {});
       closeModal();
       const recallMsg = res.recalledRoles?.length
         ? ` · Estafet di ${res.recalledRoles.join(', ')} otomatis ditarik.`
@@ -1959,13 +2014,16 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
     document.querySelector('#btn-wf-acc-approve')?.addEventListener('click', () => {
       const updated = approveScheduleProposal(item.id);
+      syncApproveProposal(item.id).catch(() => {});
       closeModal();
       showToast(`Jadwal "${item.title}" di-ACC → ${updated?.status || 'Aktif'}!`);
       renderApp();
     });
 
     document.querySelector('#btn-wf-acc-reject')?.addEventListener('click', () => {
-      rejectScheduleProposal(item.id, 'Perlu penyesuaian ide sebelum masuk jadwal aktif.');
+      const reason = 'Perlu penyesuaian ide sebelum masuk jadwal aktif.';
+      rejectScheduleProposal(item.id, reason);
+      syncRejectProposal(item.id, reason).catch(() => {});
       closeModal();
       showToast(`"${item.title}" dikembalikan untuk revisi ide.`);
       renderApp();
@@ -1978,6 +2036,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         showToast(res.error || 'Gagal memproses ACC.');
         return;
       }
+      syncPipelineApprove(item.id, { role_key: activeStage }).catch(() => {});
       closeModal();
       showToast(`"${item.title}" di-ACC & dilanjutkan ke tahap ${res.item.status}! Media disinkron ke Aset & File.`);
       renderApp();
@@ -2019,6 +2078,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         }
         return;
       }
+      syncPipelineRevise(item.id, { role_key: reviseRoleKey, revision_note: note }).catch(() => {});
       closeModal();
       const recalledSuffix = res.recalledRoles?.length
         ? ` · Ditarik otomatis (Recall) dari ${res.recalledRoles.join(', ')}!`
@@ -2041,6 +2101,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         return;
       }
       publishContentWithLiveLink({ id: item.id, livePostUrl: liveUrl });
+      syncPipelinePublish(item.id, liveUrl).catch(() => {});
       closeModal();
       showToast(`"${item.title}" resmi ditandai Sudah Tayang (Publikasi)!`);
       renderApp();

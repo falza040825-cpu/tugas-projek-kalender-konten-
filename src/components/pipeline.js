@@ -23,6 +23,7 @@ import {
 } from '../data/mockData.js';
 import { openNewContentModal, openContentWorkflowModal } from './contentModal.js';
 import { escapeHtml, isValidHttpUrl, normalizePlatformClass } from '../utils/helpers.js';
+import { syncPipelineBatchApprove, syncPipelineUndo } from '../services/backendSync.js';
 
 let pipelineState = {
   filterPlatform: 'Semua',
@@ -527,6 +528,7 @@ export function attachPipelineEvents(renderApp, showToast) {
 
         const count = ketuaBatchApproveColumn(ids, col);
         set.clear();
+        syncPipelineBatchApprove(ids, col).catch(() => {});
         const stageLabel = KETUA_PIPELINE_STAGES.find(s => s.id === col)?.label || col;
         showToast(`${count} konten di kolom "${stageLabel}" berhasil di-ACC massal dan diteruskan ke tahap berikutnya!`);
         renderApp();
@@ -542,6 +544,7 @@ export function attachPipelineEvents(renderApp, showToast) {
           showToast(res.error || 'Tidak dapat mengembalikan alur.');
           return;
         }
+        syncPipelineUndo(btn.dataset.undoStageId).catch(() => {});
         const recallMsg = res.recalledRoles?.length
           ? ` · Estafet di ${res.recalledRoles.join(', ')} ditarik otomatis.`
           : '';

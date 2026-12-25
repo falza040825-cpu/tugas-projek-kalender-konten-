@@ -12,10 +12,12 @@
 
 import {
   demoCredentialsGuide,
-  loginWithCredentials,
-  activateInvitedAccount,
   resetDemoWorkspace,
 } from '../data/mockData.js';
+import {
+  loginWithBackend,
+  activateWithBackend,
+} from '../services/backendSync.js';
 import { escapeHtml } from '../utils/helpers.js';
 
 const LAMP_THEMES = [
@@ -1236,7 +1238,7 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
 
   let isLoginTransitioning = false;
 
-  const runCinematicLoginTransition = (loggedUser) => {
+  const runCinematicLoginTransition = (loggedUser, loginSource = 'local_fallback') => {
     if (isLoginTransitioning) return;
     isLoginTransitioning = true;
 
@@ -1340,7 +1342,8 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
       if (overlay) {
         overlay.classList.add('phase-done');
       }
-      showToast(`Selamat datang, ${loggedUser.name} · Peran terdeteksi: ${loggedUser.role}`);
+      const sourceSuffix = loginSource === 'api' ? ' · Terhubung Backend API' : ' · Mode Lokal';
+      showToast(`Selamat datang, ${loggedUser.name} · Peran: ${loggedUser.role}${sourceSuffix}`);
     }, 2150);
 
     const t6 = setTimeout(() => {
@@ -1350,12 +1353,31 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     cinematicTimers.push(t2, t3, t4, t5, t6);
   };
 
-  loginForm?.addEventListener('submit', (e) => {
+  const loginSubmitBtn = document.querySelector('#btn-login-submit');
+  const loginBtnOriginalText = loginSubmitBtn?.textContent || 'Sign In';
+
+  loginForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (isLoginTransitioning) return;
 
-    const res = loginWithCredentials(emailEl?.value || '', passEl?.value || '');
+    if (errEl) errEl.style.display = 'none';
+    if (loginSubmitBtn) {
+      loginSubmitBtn.disabled = true;
+      loginSubmitBtn.textContent = 'Memproses...';
+      loginSubmitBtn.setAttribute('aria-busy', 'true');
+    }
+
+    const res = await loginWithBackend({
+      email: emailEl?.value || '',
+      password: passEl?.value || '',
+    });
+
     if (!res.ok) {
+      if (loginSubmitBtn) {
+        loginSubmitBtn.disabled = false;
+        loginSubmitBtn.textContent = loginBtnOriginalText;
+        loginSubmitBtn.removeAttribute('aria-busy');
+      }
       if (errEl) {
         errEl.textContent = res.error;
         errEl.style.display = 'block';
@@ -1369,7 +1391,7 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     }
 
     if (errEl) errEl.style.display = 'none';
-    runCinematicLoginTransition(res.user);
+    runCinematicLoginTransition(res.user, res.source);
   });
 
   // ── Form 2: Aktivasi Akun (Invite-Only) Events ──
@@ -1379,6 +1401,8 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
   const actPassEl = document.querySelector('#act-password');
   const actErrEl = document.querySelector('#activate-error');
   const actToggleBtn = document.querySelector('#toggle-act-password-vis');
+  const actSubmitBtn = actForm?.querySelector('button[type="submit"]');
+  const actBtnOriginalText = actSubmitBtn?.textContent || 'Aktifkan Akun';
 
   actToggleBtn?.addEventListener('click', () => {
     if (!actPassEl) return;
@@ -1388,13 +1412,26 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     actToggleBtn.setAttribute('aria-pressed', String(isHidden));
   });
 
-  actForm?.addEventListener('submit', (e) => {
+  actForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const res = activateInvitedAccount({
+    if (actErrEl) actErrEl.style.display = 'none';
+    if (actSubmitBtn) {
+      actSubmitBtn.disabled = true;
+      actSubmitBtn.textContent = 'Mengaktifkan...';
+      actSubmitBtn.setAttribute('aria-busy', 'true');
+    }
+
+    const res = await activateWithBackend({
       email: actEmailEl?.value || '',
       fullName: actNameEl?.value || '',
       password: actPassEl?.value || '',
     });
+
+    if (actSubmitBtn) {
+      actSubmitBtn.disabled = false;
+      actSubmitBtn.textContent = actBtnOriginalText;
+      actSubmitBtn.removeAttribute('aria-busy');
+    }
 
     if (!res.ok) {
       if (actErrEl) {
@@ -1424,7 +1461,8 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
       succEl.style.display = 'block';
     }
 
-    showToast(`Aktivasi sukses! ${res.user.name} aktif sebagai ${res.user.role}. Silakan masuk.`);
+    const srcNote = res.source === 'api' ? ' (tersimpan di Backend API)' : '';
+    showToast(`Aktivasi sukses! ${res.user.name} aktif sebagai ${res.user.role}${srcNote}. Silakan masuk.`);
 
     // Geser mulus overlay kembali ke kanan agar Form Sign In muncul di kiri
     setSlidingMode('signin', '#login-password');

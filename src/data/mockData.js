@@ -3645,5 +3645,292 @@ export const reportPeriodData = [
   { period: 'Okt 2026', total: 48, done: 28 },
 ];
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Hidrasi Sesi & State dari Backend REST API (Express.js + MySQL)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function mapApiUserToLocal(u) {
+  if (!u || typeof u !== 'object') return null;
+  const fullName = String(u.full_name || u.name || '').trim();
+  const role = availableRoles.includes(u.member_role || u.role)
+    ? (u.member_role || u.role)
+    : ROLES.COPYWRITER;
+  const status = u.account_status || u.status || MEMBER_STATUSES.ACTIVE;
+  return {
+    id: u.user_id || u.id || `u-${Date.now()}`,
+    name: fullName || (status === MEMBER_STATUSES.PENDING ? 'Belum Aktivasi Akun' : 'Anggota Tim'),
+    initials: u.initials || initialsFromName(fullName || u.email || 'MQ'),
+    email: String(u.email || '').trim().toLowerCase(),
+    demoPassword: '',
+    role,
+    status,
+    joined: u.joined_label || u.joined || formatJoinMonthId(),
+    avatarClass: u.avatar_class || u.avatarClass || 'av-sand',
+    isPrimaryDemo: Boolean(u.is_primary_demo ?? u.isPrimaryDemo ?? false),
+    isPendingName: Boolean(u.is_pending_name ?? (status === MEMBER_STATUSES.PENDING && !fullName)),
+  };
+}
+
+function mapApiSlotToLocal(slot, fallbackKey) {
+  if (!slot || typeof slot !== 'object') {
+    return normalizeSlotObject({ enabled: false });
+  }
+  const atts = Array.isArray(slot.attachments)
+    ? slot.attachments.map(att => normalizeAttachmentItem({
+      id: att.asset_id || att.id || '',
+      name: att.file_name || att.name || 'File Media',
+      category: att.media_category || att.category || 'Video',
+      sizeLabel: att.size_label || att.sizeLabel || '',
+      mimeType: att.mime_type || att.mimeType || '',
+      url: att.external_url || att.url || '',
+    })).filter(Boolean)
+    : [];
+
+  return normalizeSlotObject({
+    enabled: Boolean(slot.is_enabled ?? slot.enabled ?? false),
+    assignee: slot.assignee_name || slot.assignee || '',
+    status: slot.slot_status || slot.status || (slot.is_done || slot.done ? 'done' : 'todo'),
+    done: Boolean(slot.is_done ?? slot.done ?? false),
+    deliverable: slot.deliverable_text || slot.deliverable || '',
+    linkUrl: slot.link_url || slot.linkUrl || '',
+    attachments: atts,
+    mediaId: slot.media_id || slot.mediaId || atts[0]?.id || '',
+    mediaName: slot.media_name || slot.mediaName || atts[0]?.name || '',
+    mediaCategory: slot.media_category || slot.mediaCategory || atts[0]?.category || '',
+    mediaSizeLabel: slot.media_size_label || slot.mediaSizeLabel || atts[0]?.sizeLabel || '',
+    urgency: slot.urgency || 'Biasa',
+    targetMode: slot.target_mode || slot.targetMode || 'ketua',
+    directTargetKey: slot.direct_target_key || slot.directTargetKey || '',
+    directTargetAssignee: slot.direct_target_assignee || slot.directTargetAssignee || '',
+    revisionNote: slot.revision_note || slot.revisionNote || '',
+    catatanRevisi: slot.revision_note || slot.catatanRevisi || '',
+    roleKey: fallbackKey,
+  });
+}
+
+function mapApiContentToLocal(c) {
+  if (!c || typeof c !== 'object') return null;
+
+  const assignedTeam = {};
+  if (c.assignedTeam && typeof c.assignedTeam === 'object') {
+    TEAM_ROLE_DEFS.forEach(def => {
+      assignedTeam[def.key] = mapApiSlotToLocal(c.assignedTeam[def.key], def.key);
+    });
+  } else if (Array.isArray(c.slots)) {
+    TEAM_ROLE_DEFS.forEach(def => {
+      const matched = c.slots.find(s => s.role_key === def.key || s.roleKey === def.key);
+      assignedTeam[def.key] = mapApiSlotToLocal(matched, def.key);
+    });
+  }
+
+  const pubDate = c.pub_date || c.pubDate || c.deadline || '2026-10-16';
+  const prodDate = c.prod_date || c.prodDate || pubDate;
+  const briefText = c.brief_arahan ?? c.brief_notes ?? c.notes ?? '';
+
+  const mapped = {
+    id: c.content_id || c.id || `cnt-${Date.now()}`,
+    title: c.title || 'Tanpa Judul',
+    platform: c.platform || 'Instagram',
+    category: c.category || 'Edukasi',
+    status: c.workflow_status || c.status || 'Ide',
+    priority: c.priority || 'Normal',
+    prodDate,
+    pubDate,
+    deadline: pubDate,
+    date: formatShortDateId(pubDate),
+    scheduleDate: formatScheduleTileDate(pubDate),
+    owner: c.owner_name || c.owner || 'Helza',
+    assigneeCopywriter: c.assignee_copywriter || c.assigneeCopywriter || assignedTeam.copywriter?.assignee || '',
+    assigneeEditor: c.assignee_editor || c.assigneeEditor || assignedTeam.editor?.assignee || '',
+    assignedTeam,
+    inspirationUrl: c.inspiration_url || c.inspirationUrl || '',
+    rawFootageUrl: c.raw_footage_url || c.rawFootageUrl || '',
+    outputUrl: c.output_url || c.outputUrl || '',
+    publishedUrl: c.published_url || c.publishedUrl || '',
+    brief_arahan: briefText,
+    notes: briefText,
+    script: c.script_text ?? c.script ?? '',
+    caption: c.caption_text ?? c.caption ?? '',
+    submissionUrgency: c.submission_urgency || c.submissionUrgency || 'Biasa',
+    pendingChairmanReviewRole: c.pending_chairman_role || c.pendingChairmanReviewRole || '',
+    isOverdue: Boolean(c.is_overdue ?? c.isOverdue ?? false),
+    isProposal: Boolean(c.is_proposal ?? c.isProposal ?? false),
+    stageHistory: Array.isArray(c.stage_history || c.stageHistory) ? (c.stage_history || c.stageHistory) : [],
+    previousStage: c.previous_stage || c.previousStage || '',
+    previousAssignee: c.previous_assignee || c.previousAssignee || '',
+  };
+
+  return normalizeContentItem(mapped);
+}
+
+function mapApiAssetToLocal(a) {
+  if (!a || typeof a !== 'object') return null;
+  const category = a.media_category || a.type || a.tag || 'Video';
+  return {
+    id: a.asset_id || a.id || `ast-${Date.now()}`,
+    mediaId: a.media_id || a.mediaId || '',
+    name: a.file_name || a.name || 'File Media',
+    type: category,
+    size: a.size_label || a.size || 'Server',
+    project: a.project_title || a.project || 'Produksi Tim',
+    uploader: a.uploader_name || a.uploader || 'Tim Kreatif',
+    initials: a.uploader_initials || a.initials || initialsFromName(a.uploader_name || a.uploader || 'TK'),
+    date: a.uploaded_label || a.date || 'Hari ini',
+    url: a.download_url || a.external_url || a.url || '#',
+    tag: category,
+    isServerAsset: true,
+    isIndexedDb: false,
+  };
+}
+
+function mapApiNotifToLocal(n) {
+  if (!n || typeof n !== 'object') return null;
+  return {
+    id: n.notification_id || n.id || `ntf-${Date.now()}`,
+    type: n.notif_type || n.type || 'task',
+    icon: n.icon || '📋',
+    title: n.title || 'Notifikasi',
+    body: n.body || '',
+    time: n.time_label || n.time || 'Baru saja',
+    read: Boolean(n.is_read ?? n.read ?? false),
+    route: n.target_route || n.route || 'Alur produksi',
+    targetRole: n.target_role || n.targetRole || 'all',
+  };
+}
+
+/**
+ * Mengatur sesi user aktif dari respons `POST /auth/login` atau `GET /auth/me`.
+ */
+export function setSessionUserFromBackend(apiUser) {
+  const mapped = mapApiUserToLocal(apiUser);
+  if (!mapped) return null;
+
+  const existingIdx = usersData.findIndex(u => u.email.toLowerCase() === mapped.email.toLowerCase());
+  if (existingIdx !== -1) {
+    usersData[existingIdx] = {
+      ...usersData[existingIdx],
+      ...mapped,
+      demoPassword: usersData[existingIdx].demoPassword || '',
+    };
+  } else {
+    usersData.push(mapped);
+  }
+
+  currentUser = buildSessionUser(mapped);
+  saveSessionState(currentUser);
+  saveWorkspaceState();
+  return currentUser;
+}
+
+/**
+ * Menyinkronkan payload live dari Backend REST API ke state lokal aplikasi.
+ */
+export function hydrateFromBackendPayload({
+  users,
+  contents,
+  options,
+  assets,
+  notifications,
+  chatGroupsList,
+  chatMessagesList,
+  reports,
+} = {}) {
+  if (Array.isArray(users) && users.length > 0) {
+    const mappedUsers = users.map(mapApiUserToLocal).filter(Boolean);
+    if (mappedUsers.length > 0) {
+      replaceArrayInPlace(usersData, mappedUsers);
+    }
+  }
+
+  if (options && typeof options === 'object') {
+    if (Array.isArray(options.platforms)) {
+      const defaults = new Set(DEFAULT_PLATFORMS.map(p => p.toLowerCase()));
+      customPlatforms = options.platforms
+        .map(p => (typeof p === 'string' ? p : p?.platform_name || p?.name || ''))
+        .map(p => p.trim())
+        .filter(p => p && !defaults.has(p.toLowerCase()));
+    }
+    if (Array.isArray(options.categories)) {
+      const defaults = new Set(DEFAULT_CATEGORIES.map(c => c.toLowerCase()));
+      customCategories = options.categories
+        .map(c => (typeof c === 'string' ? c : c?.category_name || c?.name || ''))
+        .map(c => c.trim())
+        .filter(c => c && !defaults.has(c.toLowerCase()));
+    }
+    if (options.roster && typeof options.roster === 'object') {
+      TEAM_ROLE_DEFS.forEach(def => {
+        const list = options.roster[def.key];
+        if (Array.isArray(list) && list.length > 0) {
+          rolePeopleRoster[def.key] = [...new Set(list.map(x => String(typeof x === 'string' ? x : x?.person_name || '').trim()).filter(Boolean))];
+        }
+      });
+    }
+    saveDynamicOptions();
+  }
+
+  if (Array.isArray(contents)) {
+    const mappedContents = contents.map(mapApiContentToLocal).filter(Boolean);
+    replaceArrayInPlace(contentItems, mappedContents);
+  }
+
+  if (Array.isArray(assets)) {
+    const mappedAssets = assets.map(mapApiAssetToLocal).filter(Boolean);
+    replaceArrayInPlace(assetsData, mappedAssets);
+  }
+
+  if (Array.isArray(notifications)) {
+    const mappedNotifs = notifications.map(mapApiNotifToLocal).filter(Boolean);
+    replaceArrayInPlace(notificationsData, mappedNotifs);
+  }
+
+  if (Array.isArray(chatGroupsList)) {
+    const mappedGroups = chatGroupsList
+      .filter(r => (r.room_type || r.type) === 'group')
+      .map(r => ({
+        id: r.room_id || r.id,
+        name: r.room_name || r.name || 'Grup Diskusi',
+        description: r.description || 'Grup diskusi tim',
+        memberEmails: Array.isArray(r.member_emails || r.memberEmails) ? (r.member_emails || r.memberEmails) : [],
+        createdBy: r.created_by || r.createdBy || '',
+      }));
+    if (mappedGroups.length > 0) {
+      replaceArrayInPlace(chatGroups, mappedGroups);
+    }
+  }
+
+  if (Array.isArray(chatMessagesList) && chatMessagesList.length > 0) {
+    const mappedMsgs = chatMessagesList.map(m => ({
+      id: m.message_id || m.id || `msg-${Date.now()}`,
+      channelId: m.room_id || m.channelId || 'ch-umum',
+      senderId: m.sender_id || m.senderId || 'u-srv',
+      senderName: m.sender_name || m.senderName || 'Anggota Tim',
+      senderEmail: String(m.sender_email || m.senderEmail || '').toLowerCase(),
+      senderInitials: m.sender_initials || m.senderInitials || initialsFromName(m.sender_name || 'AT'),
+      senderRole: m.sender_role || m.senderRole || ROLES.COPYWRITER,
+      senderAvatarClass: m.sender_avatar_class || m.senderAvatarClass || 'av-sand',
+      text: m.message_text || m.text || '',
+      timestamp: m.sent_time_label || m.timestamp || formatNowClock(),
+      readByEmails: Array.isArray(m.read_by_emails || m.readByEmails) ? (m.read_by_emails || m.readByEmails) : [],
+    }));
+    replaceArrayInPlace(chatMessages, mappedMsgs);
+    saveChatState();
+  }
+
+  if (reports && typeof reports === 'object') {
+    if (Array.isArray(reports.by_platform) && reports.by_platform.length > 0) {
+      replaceArrayInPlace(reportPlatformData, reports.by_platform);
+    }
+    if (Array.isArray(reports.by_member) && reports.by_member.length > 0) {
+      replaceArrayInPlace(reportMemberData, reports.by_member);
+    }
+    if (Array.isArray(reports.by_period) && reports.by_period.length > 0) {
+      replaceArrayInPlace(reportPeriodData, reports.by_period);
+    }
+  }
+
+  syncDerivedArrays();
+  saveWorkspaceState();
+}
+
 // Jalankan hidrasi awal (aman di browser maupun Node ESM check)
 hydrateFromStorage();

@@ -18,6 +18,11 @@ import {
   removeTeamMember,
 } from '../data/mockData.js';
 import { escapeHtml } from '../utils/helpers.js';
+import {
+  syncInviteUser,
+  syncUpdateUser,
+  syncDeleteUser,
+} from '../services/backendSync.js';
 
 const AREA_LABELS = {
   dashboard: 'Dashboard',
@@ -274,13 +279,18 @@ function openEditRoleModal(user, currentUser, renderApp, showToast) {
     if (e.target.id === 'role-modal-backdrop') close();
   });
 
-  document.querySelector('#edit-role-form')?.addEventListener('submit', (e) => {
+  document.querySelector('#edit-role-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const newRole = isSelfKetua ? user.role : document.querySelector('#er-role').value;
     const newStatus = isSelfKetua ? MEMBER_STATUSES.ACTIVE : document.querySelector('#er-status').value;
     updateMemberRoleAndStatus(user.id, newRole, newStatus);
     close();
-    showToast(`Role untuk "${user.email}" diperbarui menjadi ${newRole} (${newStatus}).`);
+    const apiRes = await syncUpdateUser(user.id, { role: newRole, status: newStatus });
+    if (!apiRes.ok && !apiRes.isNetworkError) {
+      showToast(`Diperbarui lokal, tetapi server menolak: ${apiRes.error}`);
+    } else {
+      showToast(`Role untuk "${user.email}" diperbarui menjadi ${newRole} (${newStatus})${apiRes.synced ? ' · Sinkron server' : ''}.`);
+    }
     renderApp();
   });
 }
@@ -332,14 +342,19 @@ function openDeleteMemberModal(user, renderApp, showToast) {
     if (e.target.id === 'delete-member-backdrop') close();
   });
 
-  document.querySelector('#confirm-delete-member')?.addEventListener('click', () => {
+  document.querySelector('#confirm-delete-member')?.addEventListener('click', async () => {
     const res = removeTeamMember(user.id);
     close();
     if (!res.ok) {
       showToast(res.error || 'Gagal menghapus anggota.');
       return;
     }
-    showToast(`Anggota "${user.email}" berhasil dihapus dari Manajemen Tim.`);
+    const apiRes = await syncDeleteUser(user.id);
+    if (!apiRes.ok && !apiRes.isNetworkError) {
+      showToast(`Dihapus lokal, namun gagal di server: ${apiRes.error}`);
+    } else {
+      showToast(`Anggota "${user.email}" berhasil dihapus dari Manajemen Tim${apiRes.synced ? ' (sinkron server)' : ''}.`);
+    }
     renderApp();
   });
 }
@@ -451,14 +466,27 @@ export function attachUsersEvents(renderApp, showToast) {
   const invRoleEl = document.querySelector('#inv-role');
   const invErrEl = document.querySelector('#inv-error');
 
-  inviteForm?.addEventListener('submit', (e) => {
+  inviteForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const submitBtn = document.querySelector('#btn-invite-submit');
+    const origHtml = submitBtn?.innerHTML || '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Mendaftarkan...';
+    }
+
+    const emailVal = invEmailEl?.value || '';
+    const roleVal = invRoleEl?.value || ROLES.COPYWRITER;
     const res = inviteTeamMember({
-      email: invEmailEl?.value || '',
-      role: invRoleEl?.value || ROLES.COPYWRITER,
+      email: emailVal,
+      role: roleVal,
     });
 
     if (!res.ok) {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = origHtml;
+      }
       if (invErrEl) {
         invErrEl.textContent = res.error;
         invErrEl.style.display = 'block';
@@ -467,8 +495,17 @@ export function attachUsersEvents(renderApp, showToast) {
       return;
     }
 
+    const apiRes = await syncInviteUser({ email: res.user.email, role: res.user.role });
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = origHtml;
+    }
     if (invErrEl) invErrEl.style.display = 'none';
-    showToast(`Berhasil mendaftarkan "${res.user.email}" sebagai ${res.user.role} (Menunggu Aktivasi).`);
+    if (!apiRes.ok && !apiRes.isNetworkError) {
+      showToast(`Terdaftar lokal, tetapi gagal sinkron server: ${apiRes.error}`);
+    } else {
+      showToast(`Berhasil mendaftarkan "${res.user.email}" sebagai ${res.user.role} (Menunggu Aktivasi)${apiRes.synced ? ' · Tersimpan di server' : ''}.`);
+    }
     renderApp();
   });
 

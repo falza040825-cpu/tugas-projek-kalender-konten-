@@ -20,6 +20,7 @@ import {
   deleteMediaFile,
 } from '../utils/mediaDb.js';
 import { escapeHtml, isValidHttpUrl, normalizePlatformClass } from '../utils/helpers.js';
+import { syncUploadAssets, syncDeleteAsset } from '../services/backendSync.js';
 
 const TYPES = ['Semua', 'Video', 'Gambar / Desain', 'Audio / Backsound', 'Dokumen'];
 
@@ -260,6 +261,7 @@ async function openMediaPreviewModal(item, renderApp, showToast) {
     await deleteMediaFile(item.mediaId);
     const idx = assetsData.findIndex(a => a.id === item.id);
     if (idx !== -1) assetsData.splice(idx, 1);
+    syncDeleteAsset(item.id).catch(() => {});
     close();
     showToast(`File "${item.name}" dihapus dari IndexedDB & Aset & File.`);
     renderApp();
@@ -444,6 +446,11 @@ export function attachAssetsEvents(renderApp, showToast) {
           uploader: saved.uploader,
           uploaderInitials: saved.uploaderInitials,
         });
+      });
+      syncUploadAssets(files, { project: 'Upload Aset Langsung' }).then((apiRes) => {
+        if (!apiRes.ok && !apiRes.isNetworkError) {
+          showToast(`Tersimpan lokal, namun gagal unggah ke server: ${apiRes.error}`);
+        }
       });
       showToast(
         savedList.length === 1

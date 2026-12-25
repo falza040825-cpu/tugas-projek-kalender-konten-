@@ -43,6 +43,8 @@ import {
   resetChatUiState,
 } from './components/chat.js';
 import { openNewContentModal } from './components/contentModal.js';
+import { onUnauthorized } from './services/apiClient.js';
+import { bootstrapBackendSession, logoutFromBackend } from './services/backendSync.js';
 
 let state = {
   currentRoute: 'Overview',
@@ -306,9 +308,9 @@ function updateGlobalSearchDropdown(query) {
   });
 }
 
-function handleLogout() {
+async function handleLogout() {
   cleanupCinematicOverlay();
-  logoutCurrentUser();
+  await logoutFromBackend();
   resetAuthUiState();
   resetChatUiState();
   state.currentRoute = 'Overview';
@@ -316,7 +318,7 @@ function handleLogout() {
   state.sidebarOpen = false;
   state.cinematicDashboardEnter = false;
   renderApp();
-  showToast('Anda keluar dari sesi simulasi. Silakan masuk kembali.');
+  showToast('Anda telah keluar dari sesi. Silakan masuk kembali.');
 }
 
 function attachEventListeners() {
@@ -545,4 +547,18 @@ document.addEventListener('ymq:navigate', (e) => {
   if (route) navigateTo(route);
 });
 
+onUnauthorized((msg) => {
+  logoutCurrentUser();
+  resetAuthUiState();
+  resetChatUiState();
+  state.currentRoute = 'Overview';
+  renderApp();
+  showToast(msg || 'Sesi autentikasi berakhir. Silakan Sign In kembali.');
+});
+
 renderApp();
+
+// Jika JWT tersimpan di localStorage, verifikasi sesi ke Backend API & sinkronkan data live
+bootstrapBackendSession(() => {
+  renderApp();
+});
