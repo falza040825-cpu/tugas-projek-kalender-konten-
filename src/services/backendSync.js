@@ -516,8 +516,18 @@ export const syncAddCategory = (categoryName) =>
 export const syncAddRoster = (roleKey, personName) =>
   runWriteThrough(() => optionsApi.addRoster({ role_key: roleKey, person_name: personName }), 'Tambah personel');
 
-export const syncInviteUser = ({ email, role }) =>
-  runWriteThrough(() => usersApi.invite({ email, member_role: role }), 'Undang anggota');
+export const syncInviteUser = async ({ email, role, userRecord = null }) => {
+  const apiRes = await runWriteThrough(
+    () => usersApi.invite({ email, member_role: role }),
+    'Undang anggota'
+  );
+  const serverId = apiRes?.data?.user_id || apiRes?.data?.user?.user_id || apiRes?.data?.id;
+  if (apiRes.ok && apiRes.synced && serverId && userRecord && typeof userRecord === 'object') {
+    userRecord.id = serverId;
+    saveWorkspaceState();
+  }
+  return apiRes;
+};
 
 export const syncUpdateUser = (userId, { role, status }) =>
   runWriteThrough(() => usersApi.update(userId, { member_role: role, account_status: status }), 'Perbarui anggota');

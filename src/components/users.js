@@ -498,7 +498,11 @@ export function attachUsersEvents(renderApp, showToast) {
       return;
     }
 
-    const apiRes = await syncInviteUser({ email: res.user.email, role: res.user.role });
+    const apiRes = await syncInviteUser({
+      email: res.user.email,
+      role: res.user.role,
+      userRecord: res.user,
+    });
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.innerHTML = origHtml;
