@@ -18,6 +18,7 @@ import {
   loginWithBackend,
   activateWithBackend,
 } from '../services/backendSync.js';
+import { isDemoMode } from '../config/appConfig.js';
 import { escapeHtml } from '../utils/helpers.js';
 
 const LAMP_THEMES = [
@@ -483,28 +484,34 @@ export function renderLogin(tabOverride = null) {
                         </button>
                       </form>
 
-                      <!-- Quick Demo Login -->
-                      <div class="slide-demo-box">
-                        <div class="slide-demo-head">
-                          <strong>Quick Demo Login</strong>
-                          <button type="button" id="btn-login-reset-demo" class="slide-reset-link">
-                            Reset dummy
-                          </button>
-                        </div>
-                        <div class="slide-demo-grid">
-                          ${demoCredentialsGuide.map(acc => `
-                            <button
-                              type="button"
-                              class="slide-demo-chip login-autofill-btn"
-                              data-demo-email="${escapeHtml(acc.email)}"
-                              data-demo-password="${escapeHtml(acc.password)}"
-                              title="${escapeHtml(acc.email)} · ${escapeHtml(acc.password)}"
-                            >
-                              ${escapeHtml(acc.role)}
+                      ${isDemoMode() ? `
+                        <!-- Quick Demo Login (Hanya tampil pada mode demo) -->
+                        <div class="slide-demo-box">
+                          <div class="slide-demo-head">
+                            <strong>Quick Demo Login</strong>
+                            <button type="button" id="btn-login-reset-demo" class="slide-reset-link">
+                              Reset dummy
                             </button>
-                          `).join('')}
+                          </div>
+                          <div class="slide-demo-grid">
+                            ${demoCredentialsGuide.map(acc => `
+                              <button
+                                type="button"
+                                class="slide-demo-chip login-autofill-btn"
+                                data-demo-email="${escapeHtml(acc.email)}"
+                                data-demo-password="${escapeHtml(acc.password)}"
+                                title="${escapeHtml(acc.email)} · ${escapeHtml(acc.password)}"
+                              >
+                                ${escapeHtml(acc.role)}
+                              </button>
+                            `).join('')}
+                          </div>
                         </div>
-                      </div>
+                      ` : `
+                        <div class="slide-prod-note" style="margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);font-size:11px;color:rgba(244,244,245,0.72);line-height:1.45;">
+                          🔒 Akses resmi Tim Kreatif YMQ. Belum punya akun? Hubungi Ketua Tim untuk pendaftaran email lalu pilih <strong>Aktivasi Akun</strong>.
+                        </div>
+                      `}
 
                       <button type="button" class="slide-mobile-switch" data-auth-tab="activate">
                         Belum aktif? <span>Aktivasi Akun Baru →</span>

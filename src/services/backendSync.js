@@ -36,6 +36,12 @@ import {
   setSessionUserFromBackend,
   hydrateFromBackendPayload,
 } from '../data/mockData.js';
+import {
+  isOfflineDemoFallbackAllowed,
+  getSyncPollIntervalMs,
+} from '../config/appConfig.js';
+
+let livePollTimerId = null;
 
 export const apiSyncState = {
   mode: 'idle', // 'idle' | 'live' | 'offline'
@@ -240,6 +246,14 @@ export async function loginWithBackend({ email, password }) {
     if (err?.isNetworkError) {
       markOffline(err.message);
       clearAuthToken();
+      if (!isOfflineDemoFallbackAllowed()) {
+        return {
+          ok: false,
+          error: 'Tidak dapat terhubung ke server backend. Periksa koneksi internet Anda atau pastikan server API sedang aktif.',
+          source: 'api_offline',
+          isNetworkError: true,
+        };
+      }
       const localRes = loginWithCredentials(cleanEmail, cleanPassword);
       if (localRes.ok) {
         return {
@@ -305,6 +319,14 @@ export async function activateWithBackend({ email, fullName, password }) {
   } catch (err) {
     if (err?.isNetworkError) {
       markOffline(err.message);
+      if (!isOfflineDemoFallbackAllowed()) {
+        return {
+          ok: false,
+          error: 'Server backend tidak dapat dihubungi. Aktivasi akun memerlukan koneksi server aktif.',
+          source: 'api_offline',
+          isNetworkError: true,
+        };
+      }
       const localRes = activateInvitedAccount({
         email: cleanEmail,
         fullName: cleanName,
@@ -319,10 +341,50 @@ export async function activateWithBackend({ email, fullName, password }) {
   }
 }
 
+export function stopLivePolling() {
+  if (livePollTimerId !== null) {
+    clearInterval(livePollTimerId);
+    livePollTimerId = null;
+  }
+}
+
 /**
- * Logout bersih: kirim POST /auth/logout jika ada token, hapus JWT, dan hapus sesi lokal.
+ * Menjalankan sinkronisasi berkala otomatis (chat, notifikasi, alur produksi)
+ * saat pengguna login menggunakan sesi JWT Backend API.
+ * Otomatis berhenti saat tab tidak aktif untuk hemat bandwidth.
+ */
+export function startLivePolling(onUpdated) {
+  stopLivePolling();
+  if (!getAuthToken()) return;
+
+  const intervalMs = getSyncPollIntervalMs();
+  livePollTimerId = setInterval(async () => {
+    if (!getAuthToken()) {
+      stopLivePolling();
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+    if (apiSyncState.loading) return;
+
+    const res = await syncWorkspaceFromBackend();
+    if (res?.ok && typeof onUpdated === 'function') {
+      // Hindari me-render ulang jika user sedang mengetik di dalam input/textarea/modal
+      const activeTag = typeof document !== 'undefined' ? document.activeElement?.tagName : '';
+      const hasOpenModal = typeof document !== 'undefined' && Boolean(document.querySelector('#modal-container')?.innerHTML?.trim());
+      if (!hasOpenModal && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA' && activeTag !== 'SELECT') {
+        onUpdated();
+      }
+    }
+  }, intervalMs);
+}
+
+/**
+ * Logout bersih: hentikan polling, kirim POST /auth/logout jika ada token, hapus JWT, dan hapus sesi lokal.
  */
 export async function logoutFromBackend() {
+  stopLivePolling();
   const hadToken = Boolean(getAuthToken());
   if (hadToken) {
     try {

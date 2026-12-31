@@ -4,6 +4,8 @@ import {
   availableRoles,
   ROLES,
 } from '../data/mockData.js';
+import { isDemoMode } from '../config/appConfig.js';
+import { getApiSyncState } from '../services/backendSync.js';
 import { escapeHtml } from '../utils/helpers.js';
 
 export function renderTopbar(currentRoute, globalSearchQuery = '', ambientDeep = false) {
@@ -13,6 +15,11 @@ export function renderTopbar(currentRoute, globalSearchQuery = '', ambientDeep =
   const unreadCount = getNotificationsForRole(role).filter(n => !n.read).length;
   const isKetua = role === ROLES.KETUA_TIM;
   const isOverview = currentRoute === 'Overview';
+  const showDemoControls = isDemoMode();
+  const syncState = getApiSyncState();
+  const serverStatusText = syncState.mode === 'live'
+    ? 'Server Aktif'
+    : (syncState.hasToken ? 'Menyambungkan...' : (showDemoControls ? 'Mode Lokal' : 'Offline'));
 
   return `
     <header class="topbar v7-topbar">
@@ -28,28 +35,42 @@ export function renderTopbar(currentRoute, globalSearchQuery = '', ambientDeep =
           </div>
           <div class="v7-greeting-sub">
             <span class="v7-live-dot" aria-hidden="true"></span>
-            <span>${escapeHtml(role)} · Ruang Kerja Aktif Tim Kreatif YMQ</span>
+            <span>${escapeHtml(role)} · Tim Kreatif YMQ · ${escapeHtml(serverStatusText)}</span>
           </div>
         </div>
       </div>
 
       <div class="topbar-right">
-        <div class="quick-switch-wrap v7-glass-capsule" role="group" aria-label="Quick Switch Role sementara untuk pengujian">
-          <span class="quick-switch-label">Switch:</span>
-          <div class="quick-switch-pills">
-            ${availableRoles.map(r => `
-              <button
-                type="button"
-                class="quick-switch-pill ${role === r ? 'active' : ''}"
-                data-quick-role="${escapeHtml(r)}"
-                aria-pressed="${role === r ? 'true' : 'false'}"
-                title="Ganti cepat ke tampilan peran ${escapeHtml(r)}"
-              >
-                ${escapeHtml(r)}
-              </button>
-            `).join('')}
+        ${showDemoControls ? `
+          <div class="quick-switch-wrap v7-glass-capsule" role="group" aria-label="Quick Switch Role sementara untuk pengujian">
+            <span class="quick-switch-label">Switch:</span>
+            <div class="quick-switch-pills">
+              ${availableRoles.map(r => `
+                <button
+                  type="button"
+                  class="quick-switch-pill ${role === r ? 'active' : ''}"
+                  data-quick-role="${escapeHtml(r)}"
+                  aria-pressed="${role === r ? 'true' : 'false'}"
+                  title="Ganti cepat ke tampilan peran ${escapeHtml(r)}"
+                >
+                  ${escapeHtml(r)}
+                </button>
+              `).join('')}
+            </div>
           </div>
-        </div>
+        ` : ''}
+
+        ${syncState.hasToken ? `
+          <button
+            type="button"
+            id="btn-sync-workspace"
+            class="icon-button v7-pill-icon"
+            title="Sinkronkan data terbaru dari server"
+            aria-label="Sinkronkan data terbaru dari server"
+          >
+            ↻
+          </button>
+        ` : ''}
 
         <div class="topbar-search-wrap">
           <label class="topbar-search v7-search-pill">

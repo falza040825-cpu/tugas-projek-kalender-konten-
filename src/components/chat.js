@@ -25,6 +25,7 @@ import {
   syncChatCreateGroup,
   syncChatMarkRead,
 } from '../services/backendSync.js';
+import { isLocalCallPreviewEnabled } from '../config/appConfig.js';
 
 const chatUiState = {
   activeChannelId: 'umum-tim',
@@ -642,7 +643,7 @@ export function renderChatPage() {
         </div>
         <div class="chat-header-meta-pill">
           <span class="chat-live-dot" aria-hidden="true"></span>
-          <span>Riwayat lokal (<code>localStorage</code>) · WebRTC Call</span>
+          <span>${isLocalCallPreviewEnabled() ? 'Riwayat lokal (<code>localStorage</code>) · WebRTC Call' : 'Diskusi Tim · Sinkronisasi Server'}</span>
         </div>
       </div>
 
@@ -768,28 +769,30 @@ export function renderChatPage() {
               <p id="chat-page-ch-desc">${escapeHtml(activeRoom.description)}</p>
             </div>
 
-            <div class="chat-header-call-actions">
-              <button
-                type="button"
-                class="chat-call-btn"
-                data-start-call="voice"
-                title="Mulai Telepon (Voice Call) di ${escapeHtml(activeRoom.name)}"
-                aria-label="Mulai Telepon Voice Call"
-              >
-                <span aria-hidden="true">📞</span>
-                <span class="chat-call-btn-label">Telepon</span>
-              </button>
-              <button
-                type="button"
-                class="chat-call-btn is-video"
-                data-start-call="video"
-                title="Mulai Video Call di ${escapeHtml(activeRoom.name)}"
-                aria-label="Mulai Video Call"
-              >
-                <span aria-hidden="true">📹</span>
-                <span class="chat-call-btn-label">Video Call</span>
-              </button>
-            </div>
+            ${isLocalCallPreviewEnabled() ? `
+              <div class="chat-header-call-actions">
+                <button
+                  type="button"
+                  class="chat-call-btn"
+                  data-start-call="voice"
+                  title="Mulai Telepon (Voice Call) di ${escapeHtml(activeRoom.name)}"
+                  aria-label="Mulai Telepon Voice Call"
+                >
+                  <span aria-hidden="true">📞</span>
+                  <span class="chat-call-btn-label">Telepon</span>
+                </button>
+                <button
+                  type="button"
+                  class="chat-call-btn is-video"
+                  data-start-call="video"
+                  title="Mulai Video Call di ${escapeHtml(activeRoom.name)}"
+                  aria-label="Mulai Video Call"
+                >
+                  <span aria-hidden="true">📹</span>
+                  <span class="chat-call-btn-label">Video Call</span>
+                </button>
+              </div>
+            ` : ''}
           </header>
 
           <div
@@ -1024,24 +1027,26 @@ export function renderFloatingChatWidget(currentRoute) {
             <small>Ruang: ${escapeHtml(activeRoom.name)}</small>
           </div>
           <div class="floating-chat-head-actions">
-            <button
-              type="button"
-              class="floating-chat-icon-btn"
-              data-float-call="voice"
-              title="Mulai Telepon (Voice Call)"
-              aria-label="Mulai Telepon"
-            >
-              📞
-            </button>
-            <button
-              type="button"
-              class="floating-chat-icon-btn"
-              data-float-call="video"
-              title="Mulai Video Call"
-              aria-label="Mulai Video Call"
-            >
-              📹
-            </button>
+            ${isLocalCallPreviewEnabled() ? `
+              <button
+                type="button"
+                class="floating-chat-icon-btn"
+                data-float-call="voice"
+                title="Mulai Telepon (Voice Call)"
+                aria-label="Mulai Telepon"
+              >
+                📞
+              </button>
+              <button
+                type="button"
+                class="floating-chat-icon-btn"
+                data-float-call="video"
+                title="Mulai Video Call"
+                aria-label="Mulai Video Call"
+              >
+                📹
+              </button>
+            ` : ''}
             <button
               type="button"
               id="btn-floating-chat-expand"

@@ -44,7 +44,14 @@ import {
 } from './components/chat.js';
 import { openNewContentModal } from './components/contentModal.js';
 import { onUnauthorized } from './services/apiClient.js';
-import { bootstrapBackendSession, logoutFromBackend } from './services/backendSync.js';
+import {
+  bootstrapBackendSession,
+  logoutFromBackend,
+  startLivePolling,
+  stopLivePolling,
+  syncWorkspaceFromBackend,
+} from './services/backendSync.js';
+import { isDemoMode } from './config/appConfig.js';
 
 let state = {
   currentRoute: 'Overview',
@@ -125,6 +132,7 @@ function renderApp() {
       state.cinematicDashboardEnter = Boolean(opts.cinematic);
       renderApp();
       state.cinematicDashboardEnter = false;
+      startLivePolling(() => renderApp());
       if (!opts.cinematic) {
         showToast(`Selamat datang, ${loggedUser.name} · Peran terdeteksi: ${loggedUser.role}`);
       }
@@ -380,25 +388,41 @@ function attachEventListeners() {
     showToast('Pilih periode: simulasi UI. Grafik historis memerlukan backend.')
   );
 
-  // Quick Switch Role Sementara (Topbar)
-  document.querySelectorAll('[data-quick-role]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const targetRole = btn.dataset.quickRole;
-      const previousRoute = state.currentRoute;
-      const nextUser = quickSwitchRole(targetRole);
-      if (!nextUser) return;
+  // Quick Switch Role Sementara (Hanya aktif di Mode Demo)
+  if (isDemoMode()) {
+    document.querySelectorAll('[data-quick-role]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetRole = btn.dataset.quickRole;
+        const previousRoute = state.currentRoute;
+        const nextUser = quickSwitchRole(targetRole);
+        if (!nextUser) return;
 
-      const blocked = !canAccessRoute(nextUser.role, previousRoute);
-      if (blocked) state.currentRoute = 'Overview';
-      state.sidebarOpen = false;
-      renderApp();
+        const blocked = !canAccessRoute(nextUser.role, previousRoute);
+        if (blocked) state.currentRoute = 'Overview';
+        state.sidebarOpen = false;
+        renderApp();
 
-      if (blocked) {
-        showToast(`Switch ke ${nextUser.role} (${nextUser.name}) — dialihkan ke Overview karena "${previousRoute}" khusus Ketua Tim.`);
-      } else {
-        showToast(`Quick Switch (Demo): aktif sebagai ${nextUser.name} · ${nextUser.role}`);
-      }
+        if (blocked) {
+          showToast(`Switch ke ${nextUser.role} (${nextUser.name}) — dialihkan ke Overview karena "${previousRoute}" khusus Ketua Tim.`);
+        } else {
+          showToast(`Quick Switch (Demo): aktif sebagai ${nextUser.name} · ${nextUser.role}`);
+        }
+      });
     });
+  }
+
+  // Tombol Sinkronisasi Manual ke Server Backend
+  document.querySelector('#btn-sync-workspace')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn) btn.disabled = true;
+    const res = await syncWorkspaceFromBackend();
+    if (btn) btn.disabled = false;
+    if (res.ok) {
+      renderApp();
+      showToast('Data workspace berhasil disinkronkan dari server.');
+    } else if (!res.skipped) {
+      showToast(res.error || 'Gagal menyinkronkan data dari server.');
+    }
   });
 
   // Logout Topbar & Sidebar
@@ -548,6 +572,7 @@ document.addEventListener('ymq:navigate', (e) => {
 });
 
 onUnauthorized((msg) => {
+  stopLivePolling();
   logoutCurrentUser();
   resetAuthUiState();
   resetChatUiState();
@@ -558,7 +583,8 @@ onUnauthorized((msg) => {
 
 renderApp();
 
-// Jika JWT tersimpan di localStorage, verifikasi sesi ke Backend API & sinkronkan data live
+// Jika JWT tersimpan di localStorage, verifikasi sesi ke Backend API & aktifkan sinkronisasi berkala
 bootstrapBackendSession(() => {
   renderApp();
+  startLivePolling(() => renderApp());
 });

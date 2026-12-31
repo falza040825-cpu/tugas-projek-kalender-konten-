@@ -23,6 +23,7 @@ import {
   syncUpdateUser,
   syncDeleteUser,
 } from '../services/backendSync.js';
+import { isDemoMode } from '../config/appConfig.js';
 
 const AREA_LABELS = {
   dashboard: 'Dashboard',
@@ -388,7 +389,7 @@ export function renderUsers() {
       </div>
     </div>
 
-    ${renderRoleSimulator(currentRole)}
+    ${isDemoMode() ? renderRoleSimulator(currentRole) : ''}
 
     <!-- Stats -->
     <div class="pip-stats" style="margin-bottom:20px;">
@@ -452,14 +453,16 @@ export function renderUsers() {
 }
 
 export function attachUsersEvents(renderApp, showToast) {
-  document.querySelectorAll('[data-sim-role]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const targetRole = btn.dataset.simRole;
-      const nextUser = quickSwitchRole(targetRole);
-      showToast(`Quick Switch aktif: masuk sebagai ${nextUser?.name || targetRole} (${targetRole}).`);
-      renderApp();
+  if (isDemoMode()) {
+    document.querySelectorAll('[data-sim-role]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetRole = btn.dataset.simRole;
+        const nextUser = quickSwitchRole(targetRole);
+        showToast(`Quick Switch aktif: masuk sebagai ${nextUser?.name || targetRole} (${targetRole}).`);
+        renderApp();
+      });
     });
-  });
+  }
 
   const inviteForm = document.querySelector('#invite-member-form');
   const invEmailEl = document.querySelector('#inv-email');
