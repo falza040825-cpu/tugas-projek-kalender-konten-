@@ -476,10 +476,15 @@ export const chatApi = {
       method: 'GET',
     }),
 
-  sendMessage: (roomId, { message_text }) =>
+  sendMessage: (roomId, payload) =>
     apiRequest(`/chat/rooms/${encodeURIComponent(roomId)}/messages`, {
       method: 'POST',
-      body: { message_text },
+      body: typeof payload === 'string'
+        ? { body_text: payload, message_text: payload }
+        : {
+          body_text: payload?.body_text || payload?.message_text || '',
+          message_text: payload?.message_text || payload?.body_text || '',
+        },
     }),
 
   markRead: (roomId) =>

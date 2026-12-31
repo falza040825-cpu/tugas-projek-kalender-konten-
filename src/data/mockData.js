@@ -3689,7 +3689,7 @@ function mapApiSlotToLocal(slot, fallbackKey) {
   return normalizeSlotObject({
     enabled: Boolean(slot.is_enabled ?? slot.enabled ?? false),
     assignee: slot.assignee_name || slot.assignee || '',
-    status: slot.slot_status || slot.status || (slot.is_done || slot.done ? 'done' : 'todo'),
+    status: slot.slot_state || slot.slot_status || slot.status || (slot.is_done || slot.done ? 'done' : 'todo'),
     done: Boolean(slot.is_done ?? slot.done ?? false),
     deliverable: slot.deliverable_text || slot.deliverable || '',
     linkUrl: slot.link_url || slot.linkUrl || '',
@@ -3698,12 +3698,12 @@ function mapApiSlotToLocal(slot, fallbackKey) {
     mediaName: slot.media_name || slot.mediaName || atts[0]?.name || '',
     mediaCategory: slot.media_category || slot.mediaCategory || atts[0]?.category || '',
     mediaSizeLabel: slot.media_size_label || slot.mediaSizeLabel || atts[0]?.sizeLabel || '',
-    urgency: slot.urgency || 'Biasa',
+    urgency: slot.urgency_level || slot.urgency || 'Biasa',
     targetMode: slot.target_mode || slot.targetMode || 'ketua',
     directTargetKey: slot.direct_target_key || slot.directTargetKey || '',
     directTargetAssignee: slot.direct_target_assignee || slot.directTargetAssignee || '',
-    revisionNote: slot.revision_note || slot.revisionNote || '',
-    catatanRevisi: slot.revision_note || slot.catatanRevisi || '',
+    revisionNote: slot.catatan_revisi || slot.revision_note || slot.revisionNote || '',
+    catatanRevisi: slot.catatan_revisi || slot.revision_note || slot.catatanRevisi || '',
     roleKey: fallbackKey,
   });
 }
@@ -3712,9 +3712,10 @@ function mapApiContentToLocal(c) {
   if (!c || typeof c !== 'object') return null;
 
   const assignedTeam = {};
-  if (c.assignedTeam && typeof c.assignedTeam === 'object') {
+  const rawTeam = c.assigned_team || c.assignedTeam;
+  if (rawTeam && typeof rawTeam === 'object') {
     TEAM_ROLE_DEFS.forEach(def => {
-      assignedTeam[def.key] = mapApiSlotToLocal(c.assignedTeam[def.key], def.key);
+      assignedTeam[def.key] = mapApiSlotToLocal(rawTeam[def.key], def.key);
     });
   } else if (Array.isArray(c.slots)) {
     TEAM_ROLE_DEFS.forEach(def => {
@@ -3723,38 +3724,40 @@ function mapApiContentToLocal(c) {
     });
   }
 
-  const pubDate = c.pub_date || c.pubDate || c.deadline || '2026-10-16';
+  const pubDate = c.pub_date || c.pubDate || c.deadline_date || c.deadline || '2026-10-16';
   const prodDate = c.prod_date || c.prodDate || pubDate;
   const briefText = c.brief_arahan ?? c.brief_notes ?? c.notes ?? '';
 
   const mapped = {
     id: c.content_id || c.id || `cnt-${Date.now()}`,
     title: c.title || 'Tanpa Judul',
-    platform: c.platform || 'Instagram',
-    category: c.category || 'Edukasi',
+    platform: c.platform_name || c.platform || 'Instagram',
+    category: c.category_name || c.category || 'Edukasi',
     status: c.workflow_status || c.status || 'Ide',
-    priority: c.priority || 'Normal',
+    priority: c.priority_level || c.priority || 'Normal',
     prodDate,
     pubDate,
-    deadline: pubDate,
+    deadline: c.deadline_date || pubDate,
     date: formatShortDateId(pubDate),
     scheduleDate: formatScheduleTileDate(pubDate),
     owner: c.owner_name || c.owner || 'Helza',
+    proposedBy: c.proposed_by || c.proposedBy || '',
     assigneeCopywriter: c.assignee_copywriter || c.assigneeCopywriter || assignedTeam.copywriter?.assignee || '',
     assigneeEditor: c.assignee_editor || c.assigneeEditor || assignedTeam.editor?.assignee || '',
     assignedTeam,
     inspirationUrl: c.inspiration_url || c.inspirationUrl || '',
     rawFootageUrl: c.raw_footage_url || c.rawFootageUrl || '',
     outputUrl: c.output_url || c.outputUrl || '',
-    publishedUrl: c.published_url || c.publishedUrl || '',
+    publishedUrl: c.live_post_url || c.published_url || c.publishedUrl || '',
+    livePostUrl: c.live_post_url || c.published_url || c.livePostUrl || '',
     brief_arahan: briefText,
     notes: briefText,
     script: c.script_text ?? c.script ?? '',
     caption: c.caption_text ?? c.caption ?? '',
     submissionUrgency: c.submission_urgency || c.submissionUrgency || 'Biasa',
-    pendingChairmanReviewRole: c.pending_chairman_role || c.pendingChairmanReviewRole || '',
+    pendingChairmanReviewRole: c.pending_chairman_review_role || c.pending_chairman_role || c.pendingChairmanReviewRole || '',
     isOverdue: Boolean(c.is_overdue ?? c.isOverdue ?? false),
-    isProposal: Boolean(c.is_proposal ?? c.isProposal ?? false),
+    isProposal: Boolean(c.is_proposal ?? c.isProposal ?? (c.workflow_status === 'Menunggu ACC Ketua')),
     stageHistory: Array.isArray(c.stage_history || c.stageHistory) ? (c.stage_history || c.stageHistory) : [],
     previousStage: c.previous_stage || c.previousStage || '',
     previousAssignee: c.previous_assignee || c.previousAssignee || '',
@@ -3885,11 +3888,11 @@ export function hydrateFromBackendPayload({
 
   if (Array.isArray(chatGroupsList)) {
     const mappedGroups = chatGroupsList
-      .filter(r => (r.room_type || r.type) === 'group')
+      .filter(r => (r.room_kind || r.room_type || r.type) === 'group')
       .map(r => ({
         id: r.room_id || r.id,
         name: r.room_name || r.name || 'Grup Diskusi',
-        description: r.description || 'Grup diskusi tim',
+        description: r.room_description || r.description || 'Grup diskusi tim',
         memberEmails: Array.isArray(r.member_emails || r.memberEmails) ? (r.member_emails || r.memberEmails) : [],
         createdBy: r.created_by || r.createdBy || '',
       }));
@@ -3901,14 +3904,14 @@ export function hydrateFromBackendPayload({
   if (Array.isArray(chatMessagesList) && chatMessagesList.length > 0) {
     const mappedMsgs = chatMessagesList.map(m => ({
       id: m.message_id || m.id || `msg-${Date.now()}`,
-      channelId: m.room_id || m.channelId || 'ch-umum',
-      senderId: m.sender_id || m.senderId || 'u-srv',
+      channelId: m.room_id || m.channelId || 'umum-tim',
+      senderId: m.sender_user_id || m.sender_id || m.senderId || 'u-srv',
       senderName: m.sender_name || m.senderName || 'Anggota Tim',
       senderEmail: String(m.sender_email || m.senderEmail || '').toLowerCase(),
       senderInitials: m.sender_initials || m.senderInitials || initialsFromName(m.sender_name || 'AT'),
       senderRole: m.sender_role || m.senderRole || ROLES.COPYWRITER,
       senderAvatarClass: m.sender_avatar_class || m.senderAvatarClass || 'av-sand',
-      text: m.message_text || m.text || '',
+      text: m.body_text || m.message_text || m.text || '',
       timestamp: m.sent_time_label || m.timestamp || formatNowClock(),
       readByEmails: Array.isArray(m.read_by_emails || m.readByEmails) ? (m.read_by_emails || m.readByEmails) : [],
     }));

@@ -130,11 +130,21 @@ export async function syncWorkspaceFromBackend() {
       return undefined;
     };
 
-    const roomsList = extractList(roomRes, 'rooms') || [];
+    const roomPayload = roomRes.status === 'fulfilled' ? roomRes.value?.data : null;
+    const channelsList = Array.isArray(roomPayload?.channels) ? roomPayload.channels : [];
+    const groupsList = Array.isArray(roomPayload?.groups) ? roomPayload.groups : [];
+    const dmRoomsList = Array.isArray(roomPayload?.dm_contacts)
+      ? roomPayload.dm_contacts.filter(d => d.has_room)
+      : [];
+    const flatRooms = extractList(roomRes, 'rooms') || [];
+    const roomsList = flatRooms.length > 0
+      ? flatRooms
+      : [...channelsList, ...groupsList, ...dmRoomsList];
+
     let allChatMessages = [];
     if (roomsList.length > 0) {
       const msgResults = await Promise.allSettled(
-        roomsList.slice(0, 8).map(r => chatApi.messages(r.room_id || r.id))
+        roomsList.slice(0, 12).map(r => chatApi.messages(r.room_id || r.id))
       );
       msgResults.forEach((mr) => {
         if (mr.status === 'fulfilled' && mr.value?.data) {
@@ -424,10 +434,14 @@ async function runWriteThrough(fn, fallbackLabel = 'Aksi') {
 export const syncCreateContent = (createdItem, { asProposal = false } = {}) =>
   runWriteThrough(() => contentsApi.create({
     title: createdItem.title,
+    platform_name: createdItem.platform,
     platform: createdItem.platform,
+    category_name: createdItem.category,
     category: createdItem.category,
     prod_date: createdItem.prodDate,
     pub_date: createdItem.pubDate,
+    deadline_date: createdItem.pubDate,
+    priority_level: createdItem.priority,
     priority: createdItem.priority,
     inspiration_url: createdItem.inspirationUrl || '',
     brief_arahan: createdItem.brief_arahan || createdItem.notes || '',
@@ -460,7 +474,10 @@ export const syncPipelineUndo = (contentId) =>
   runWriteThrough(() => pipelineApi.undo(contentId), 'Kembalikan alur');
 
 export const syncPipelinePublish = (contentId, publishedUrl) =>
-  runWriteThrough(() => pipelineApi.publish(contentId, { published_url: publishedUrl }), 'Publikasi konten');
+  runWriteThrough(() => pipelineApi.publish(contentId, {
+    live_post_url: publishedUrl,
+    published_url: publishedUrl,
+  }), 'Publikasi konten');
 
 export const syncAddPlatform = (platformName) =>
   runWriteThrough(() => optionsApi.addPlatform(platformName), 'Tambah platform');
@@ -500,7 +517,10 @@ export const syncNotificationsReadAll = () =>
   runWriteThrough(() => notificationsApi.markAllRead(), 'Tandai semua notifikasi dibaca');
 
 export const syncChatSendMessage = (roomId, text) =>
-  runWriteThrough(() => chatApi.sendMessage(roomId, { message_text: text }), 'Kirim pesan');
+  runWriteThrough(() => chatApi.sendMessage(roomId, {
+    body_text: text,
+    message_text: text,
+  }), 'Kirim pesan');
 
 export const syncChatCreateGroup = ({ name, memberEmails }) =>
   runWriteThrough(() => chatApi.createGroup({ group_name: name, member_emails: memberEmails }), 'Buat grup chat');
