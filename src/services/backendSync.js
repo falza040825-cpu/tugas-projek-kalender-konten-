@@ -29,12 +29,15 @@ import {
 
 import {
   ROLES,
+  TEAM_ROLE_DEFS,
   getCurrentUser,
   loginWithCredentials,
   activateInvitedAccount,
   logoutCurrentUser,
   setSessionUserFromBackend,
   hydrateFromBackendPayload,
+  syncDerivedArrays,
+  saveWorkspaceState,
 } from '../data/mockData.js';
 import {
   isOfflineDemoFallbackAllowed,
@@ -431,8 +434,24 @@ async function runWriteThrough(fn, fallbackLabel = 'Aksi') {
   }
 }
 
-export const syncCreateContent = (createdItem, { asProposal = false } = {}) =>
-  runWriteThrough(() => contentsApi.create({
+function serializeAssignedTeamForApi(assignedTeam) {
+  const out = {};
+  TEAM_ROLE_DEFS.forEach(def => {
+    const slot = assignedTeam?.[def.key] || {};
+    const isEnabled = Boolean(slot.is_enabled ?? slot.enabled ?? false);
+    const assigneeName = isEnabled ? String(slot.assignee_name || slot.assignee || '').trim() : '';
+    out[def.key] = {
+      is_enabled: isEnabled,
+      enabled: isEnabled,
+      assignee_name: assigneeName,
+      assignee: assigneeName,
+    };
+  });
+  return out;
+}
+
+export const syncCreateContent = async (createdItem, { asProposal = false } = {}) => {
+  const apiRes = await runWriteThrough(() => contentsApi.create({
     title: createdItem.title,
     platform_name: createdItem.platform,
     platform: createdItem.platform,
@@ -446,8 +465,17 @@ export const syncCreateContent = (createdItem, { asProposal = false } = {}) =>
     inspiration_url: createdItem.inspirationUrl || '',
     brief_arahan: createdItem.brief_arahan || createdItem.notes || '',
     as_proposal: Boolean(asProposal),
-    assigned_team: createdItem.assignedTeam,
+    assigned_team: serializeAssignedTeamForApi(createdItem.assignedTeam),
   }), 'Buat konten');
+
+  const serverId = apiRes?.data?.content_id || apiRes?.data?.content?.content_id || apiRes?.data?.id;
+  if (apiRes.ok && apiRes.synced && serverId && createdItem && typeof createdItem === 'object') {
+    createdItem.id = serverId;
+    syncDerivedArrays();
+    saveWorkspaceState();
+  }
+  return apiRes;
+};
 
 export const syncDeleteContent = (contentId) =>
   runWriteThrough(() => contentsApi.remove(contentId), 'Hapus konten');
