@@ -459,17 +459,32 @@ export const notificationsApi = {
 export const chatApi = {
   rooms: () => apiRequest('/chat/rooms', { method: 'GET' }),
 
-  createGroup: ({ group_name, member_emails }) =>
-    apiRequest('/chat/groups', {
+  createGroup: ({ group_name, room_name, description = '', member_emails = [] }) => {
+    const cleanName = room_name || group_name || '';
+    return apiRequest('/chat/groups', {
       method: 'POST',
-      body: { group_name, member_emails },
-    }),
+      body: {
+        room_name: cleanName,
+        group_name: cleanName,
+        room_description: description,
+        description,
+        member_emails,
+      },
+    });
+  },
 
-  openDm: ({ target_email }) =>
-    apiRequest('/chat/dm', {
+  openDm: (payload) => {
+    const partnerEmail = typeof payload === 'string'
+      ? payload
+      : (payload?.partner_email || payload?.target_email || '');
+    return apiRequest('/chat/dm', {
       method: 'POST',
-      body: { target_email },
-    }),
+      body: {
+        partner_email: partnerEmail,
+        target_email: partnerEmail,
+      },
+    });
+  },
 
   messages: (roomId) =>
     apiRequest(`/chat/rooms/${encodeURIComponent(roomId)}/messages`, {

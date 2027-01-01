@@ -17,9 +17,6 @@ export function renderSidebar(currentRoute, isCollapsed = false) {
   const mainItems = navigationItems.filter(
     item => item.category === 'main' && canAccessRoute(role, item.id)
   );
-  const sotItem = navigationItems.find(
-    item => item.category === 'sot' && canAccessRoute(role, item.id)
-  );
 
   const workspaceName = user?.workspace || 'Tim Kreatif YMQ';
   const userName = user?.name || 'Pengguna';
@@ -121,41 +118,6 @@ export function renderSidebar(currentRoute, isCollapsed = false) {
           }).join('')}
         </nav>
 
-        <!-- Divider line -->
-        <div class="sidebar-divider" aria-hidden="true"></div>
-
-        ${sotItem ? `
-          <div class="sidebar-section-label">DOKUMEN SOT</div>
-          <nav class="nav-menu" aria-label="Dokumen SOT">
-            <button
-              type="button"
-              class="nav-item ${currentRoute === sotItem.id ? 'active' : ''}"
-              data-route="${escapeHtml(sotItem.id)}"
-              title="${escapeHtml(sotItem.label)}"
-              aria-label="Navigasi ke ${escapeHtml(sotItem.label)}"
-              aria-current="${currentRoute === sotItem.id ? 'page' : 'false'}"
-            >
-              <span class="nav-icon-wrap">
-                <span class="nav-icon" aria-hidden="true">${sotItem.icon}</span>
-              </span>
-              <span class="nav-label">${escapeHtml(sotItem.label)}</span>
-              <span class="sidebar-tooltip" role="tooltip">${escapeHtml(sotItem.label)}</span>
-            </button>
-          </nav>
-        ` : ''}
-
-        <!-- Glassy Workspace Status Summary Card -->
-        <div class="sidebar-promo-card">
-          <div class="promo-top-row">
-            <span class="promo-badge">StudioFlow RBAC</span>
-            <span class="promo-dot-live" title="Status Aktif"></span>
-          </div>
-          <strong class="promo-title">Ruang Kerja YMQ</strong>
-          <p class="promo-desc">Simulasi multi-peran &amp; alur produksi konten terintegrasi.</p>
-          <button type="button" class="promo-btn" data-route="Dokumen SOT">
-            Lihat Panduan SOT →
-          </button>
-        </div>
       </div>
 
       <!-- Bottom: User Profile & Logout -->

@@ -65,9 +65,8 @@ export function renderNotifications() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / NOTIFIKASI (${escapeHtml(role.toUpperCase())})</div>
+        <div class="eyebrow">WORKSPACE / NOTIFIKASI</div>
         <h1>Notifikasi</h1>
-        <p>${unread > 0 ? `${unread} belum dibaca` : 'Semua sudah dibaca'} · ${total} total · Update alur kerja, ACC &amp; Recall lokal</p>
       </div>
       <div style="display:flex;gap:10px;">
         ${unread > 0 ? `<button type="button" class="btn-secondary" id="btn-read-all">Tandai semua dibaca</button>` : ''}
@@ -103,15 +102,6 @@ export function renderNotifications() {
         ? `<div class="notif-list" id="notif-list">${roleNotifs.map(n => renderNotifItem(n, role)).join('')}</div>`
         : '<div class="cal-empty-state" style="padding:48px;">Tidak ada notifikasi untuk peran ini saat ini.</div>'
       }
-    </div>
-
-    <div class="demo-banner">
-      <span class="demo-banner-icon">✳</span>
-      <div class="demo-banner-content">
-        <strong>Notifikasi — Simulasi Lokal</strong>
-        <p>Notifikasi otomatis bertambah ketika Copywriter mengirim Siap Edit, Editor mengirim Menunggu Review, atau Ketua Tim melakukan approval.</p>
-      </div>
-      <span class="demo-badge">SIMULASI</span>
     </div>
   `;
 }

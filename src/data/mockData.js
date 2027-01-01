@@ -297,6 +297,145 @@ export const MEMBER_PIPELINE_COLUMNS = [
 
 export const URGENCY_LEVELS = ['Biasa', 'Sedang', 'Penting'];
 
+export const MEMBER_SIMPLE_STATUSES = [
+  'Belum Dikerjakan',
+  'Diproses',
+  'Menunggu ACC',
+  'Selesai',
+];
+
+export function getTodayIsoLocal(refDate = new Date()) {
+  const d = refDate instanceof Date && !Number.isNaN(refDate.getTime()) ? refDate : new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function getSyncedPipelineStatus(item) {
+  if (!item) return 'Belum Dikerjakan';
+  const stage = getKetuaStageForItem(item);
+  if (stage === 'published') return 'Dipublikasikan';
+  if (stage === 'siap') return 'Siap Tayang';
+  if (stage === 'review') return 'Menunggu ACC';
+  if (stage === 'ide') {
+    return item.status === 'Menunggu ACC Ketua' ? 'Menunggu ACC Ketua' : 'Belum Dikerjakan';
+  }
+  if (stage === 'copywriter') {
+    if (item.assignedTeam?.copywriter?.status === 'waiting_acc') return 'Menunggu ACC';
+    return item.status === 'Revisi Naskah' || item.assignedTeam?.copywriter?.status === 'revision'
+      ? 'Revisi Naskah'
+      : 'Proses Copywriter';
+  }
+  if (stage === 'talent') {
+    return item.assignedTeam?.talent?.status === 'waiting_acc' ? 'Menunggu ACC' : 'Proses Talent';
+  }
+  if (stage === 'editor') {
+    if (item.assignedTeam?.editor?.status === 'waiting_acc') return 'Menunggu ACC';
+    return item.status === 'Siap Edit' ? 'Siap Edit' : 'Proses Editor';
+  }
+  if (stage === 'desainGrafis') {
+    return item.assignedTeam?.desainGrafis?.status === 'waiting_acc' ? 'Menunggu ACC' : 'Proses Desain Grafis';
+  }
+  return item.status || 'Belum Dikerjakan';
+}
+
+export function getMemberSimpleStatus(item, role) {
+  const roleKey = getRoleKeyForRole(role);
+  if (!roleKey) {
+    const label = getSyncedPipelineStatus(item);
+    return { label, cssClass: item?.statusClass || 'st-idea' };
+  }
+  const slot = item?.assignedTeam?.[roleKey];
+  const st = item?.status || '';
+
+  if (slot?.done || slot?.status === 'done' || ['Siap Tayang', 'Dipublikasikan'].includes(st)) {
+    return { label: 'Selesai', cssClass: 'st-personal-done' };
+  }
+  if (slot?.status === 'waiting_acc' || (st === 'Menunggu Review' && (roleKey === 'editor' || roleKey === 'desainGrafis'))) {
+    return { label: 'Menunggu ACC', cssClass: 'st-wait-review' };
+  }
+  if (st === 'Menunggu Review' && (roleKey === 'copywriter' || roleKey === 'talent')) {
+    return { label: 'Selesai', cssClass: 'st-personal-done' };
+  }
+  if (slot?.status === 'revision' || slot?.status === 'todo') {
+    return { label: 'Diproses', cssClass: 'st-personal-progress' };
+  }
+  if (st === 'Menunggu ACC Ketua' || st === 'Ide' || slot?.status === 'locked') {
+    return { label: 'Belum Dikerjakan', cssClass: 'st-personal-todo' };
+  }
+  if (roleKey === 'copywriter' && ['Perlu Naskah', 'Proses Copywriter', 'Revisi Naskah'].includes(st)) {
+    return { label: 'Diproses', cssClass: 'st-personal-progress' };
+  }
+  if (roleKey === 'talent' && st === 'Proses Talent') {
+    return { label: 'Diproses', cssClass: 'st-personal-progress' };
+  }
+  if (roleKey === 'editor' && ['Siap Edit', 'Proses Editor'].includes(st)) {
+    return { label: 'Diproses', cssClass: 'st-personal-progress' };
+  }
+  if (roleKey === 'desainGrafis' && st === 'Proses Desain Grafis') {
+    return { label: 'Diproses', cssClass: 'st-personal-progress' };
+  }
+  return { label: 'Belum Dikerjakan', cssClass: 'st-personal-todo' };
+}
+
+export function getKetuaProgressSummary(items = contentItems) {
+  const list = Array.isArray(items) ? items : [];
+  let belumDikerjakan = 0;
+  let menungguAcc = 0;
+  let selesai = 0;
+  const prosesPerTim = {
+    copywriter: 0,
+    talent: 0,
+    editor: 0,
+    desainGrafis: 0,
+    total: 0,
+  };
+
+  list.forEach(item => {
+    const stage = getKetuaStageForItem(item);
+    const hasPendingAcc = Boolean(item.pendingChairmanReviewRole) || stage === 'review' || item.status === 'Menunggu ACC Ketua';
+
+    if (stage === 'siap' || stage === 'published') {
+      selesai += 1;
+    } else if (stage === 'review') {
+      menungguAcc += 1;
+    } else if (stage === 'ide') {
+      belumDikerjakan += 1;
+      if (item.status === 'Menunggu ACC Ketua') menungguAcc += 1;
+    } else if (['copywriter', 'talent', 'editor', 'desainGrafis'].includes(stage)) {
+      prosesPerTim[stage] += 1;
+      prosesPerTim.total += 1;
+      if (hasPendingAcc) menungguAcc += 1;
+    }
+  });
+
+  return {
+    total: list.length,
+    belumDikerjakan,
+    prosesPerTim,
+    menungguAcc,
+    selesai,
+  };
+}
+
+/**
+ * Arsip otomatis tahap Publikasi: konten yang sudah Dipublikasikan dan berusia > 30 hari
+ * otomatis diarsipkan dari papan aktif Alur Produksi ke Laporan Bulanan Konten.
+ */
+export function isPublishedArchived(item, refDate = new Date()) {
+  if (!item) return false;
+  if (getKetuaStageForItem(item) !== 'published') return false;
+  const rawDate = String(item.rawPubDate || item.pubDate || item.deadline || '').trim();
+  const match = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return false;
+  const pubDt = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const ref = refDate instanceof Date && !Number.isNaN(refDate.getTime()) ? refDate : new Date();
+  const refDay = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+  const diffDays = (refDay.getTime() - pubDt.getTime()) / (1000 * 60 * 60 * 24);
+  return diffDays > 30;
+}
+
 export function isCopywriterQueueItem(item) {
   return ['Ide', 'Perlu Naskah', 'Proses Copywriter', 'Revisi Naskah'].includes(item.status);
 }
@@ -3398,9 +3537,61 @@ function formatJoinMonthId() {
   }
 }
 
+let customRoles = [];
+
+export function getAllAvailableRoles() {
+  const seen = new Set();
+  const out = [];
+  const pushRole = (r) => {
+    const clean = String(r || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+  availableRoles.forEach(pushRole);
+  customRoles.forEach(pushRole);
+  usersData.forEach(u => pushRole(u?.role));
+  return out;
+}
+
+export function getInvitableRoles() {
+  return getAllAvailableRoles().filter(r => r !== ROLES.KETUA_TIM);
+}
+
+export function addCustomRole(roleName) {
+  const clean = String(roleName || '').trim();
+  if (!clean || clean.length < 2) return '';
+  const existing = getAllAvailableRoles().find(r => r.toLowerCase() === clean.toLowerCase());
+  if (existing) return existing;
+  customRoles.push(clean);
+  try {
+    const storage = getSafeStorage();
+    if (storage) {
+      storage.setItem('ymq_custom_roles_v1', JSON.stringify(customRoles));
+    }
+  } catch {}
+  return clean;
+}
+
+function hydrateCustomRoles() {
+  try {
+    const storage = getSafeStorage();
+    const raw = storage?.getItem('ymq_custom_roles_v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        customRoles = parsed.map(x => String(x || '').trim()).filter(Boolean);
+      }
+    }
+  } catch {}
+}
+
 export function inviteTeamMember({ email, role }) {
   const cleanEmail = String(email || '').trim().toLowerCase();
-  const targetRole = INVITABLE_ROLES.includes(role) ? role : '';
+  const rawRole = String(role || '').trim();
+  const targetRole = rawRole && rawRole !== ROLES.KETUA_TIM ? addCustomRole(rawRole) : '';
 
   if (!cleanEmail) {
     return { ok: false, error: 'Email anggota wajib diisi.' };
@@ -3409,7 +3600,7 @@ export function inviteTeamMember({ email, role }) {
     return { ok: false, error: 'Format email tidak valid (contoh: anggota@tim.com).' };
   }
   if (!targetRole) {
-    return { ok: false, error: 'Pilih tugas/role anggota (Copywriter atau Editor).' };
+    return { ok: false, error: 'Pilih atau masukkan tugas/role anggota yang valid (selain Ketua Tim).' };
   }
   if (usersData.some(u => u.email.toLowerCase() === cleanEmail)) {
     return { ok: false, error: `Email "${cleanEmail}" sudah terdaftar dalam tim.` };
@@ -3536,7 +3727,10 @@ export function removeTeamMember(userId) {
 export function updateMemberRoleAndStatus(userId, newRole, newStatus) {
   const user = usersData.find(u => u.id === userId);
   if (!user) return null;
-  if (availableRoles.includes(newRole)) user.role = newRole;
+  const cleanRole = String(newRole || '').trim();
+  if (cleanRole) {
+    user.role = addCustomRole(cleanRole) || cleanRole;
+  }
   if (newStatus) user.status = newStatus;
 
   if (currentUser && currentUser.email.toLowerCase() === user.email.toLowerCase()) {
@@ -3652,9 +3846,8 @@ export const reportPeriodData = [
 function mapApiUserToLocal(u) {
   if (!u || typeof u !== 'object') return null;
   const fullName = String(u.full_name || u.name || '').trim();
-  const role = availableRoles.includes(u.member_role || u.role)
-    ? (u.member_role || u.role)
-    : ROLES.COPYWRITER;
+  const rawRole = String(u.member_role || u.role || '').trim();
+  const role = rawRole ? (addCustomRole(rawRole) || rawRole) : ROLES.COPYWRITER;
   const status = u.account_status || u.status || MEMBER_STATUSES.ACTIVE;
   return {
     id: u.user_id || u.id || `u-${Date.now()}`,
@@ -3836,6 +4029,8 @@ export function hydrateFromBackendPayload({
   notifications,
   chatGroupsList,
   chatMessagesList,
+  dmContactsList,
+  roomUnreadMap,
   reports,
 } = {}) {
   if (Array.isArray(users) && users.length > 0) {
@@ -3843,6 +4038,30 @@ export function hydrateFromBackendPayload({
     if (mappedUsers.length > 0) {
       replaceArrayInPlace(usersData, mappedUsers);
     }
+  }
+
+  // Lengkapi usersData dari dm_contacts server agar akun non-Ketua (mis. zaza / Editor)
+  // tetap melihat seluruh anggota aktif di daftar Pesan Pribadi (DM) & Grup Diskusi
+  if (Array.isArray(dmContactsList) && dmContactsList.length > 0) {
+    dmContactsList.forEach(entry => {
+      const partner = entry?.partner || entry;
+      const mapped = mapApiUserToLocal(partner);
+      if (!mapped || !mapped.email) return;
+      const idx = usersData.findIndex(u => u.email.toLowerCase() === mapped.email.toLowerCase());
+      if (idx === -1) {
+        usersData.push(mapped);
+      } else {
+        usersData[idx] = {
+          ...usersData[idx],
+          id: mapped.id || usersData[idx].id,
+          name: mapped.name || usersData[idx].name,
+          initials: mapped.initials || usersData[idx].initials,
+          role: mapped.role || usersData[idx].role,
+          status: mapped.status || usersData[idx].status,
+          avatarClass: mapped.avatarClass || usersData[idx].avatarClass,
+        };
+      }
+    });
   }
 
   if (options && typeof options === 'object') {
@@ -3901,33 +4120,71 @@ export function hydrateFromBackendPayload({
     }
   }
 
-  if (Array.isArray(chatMessagesList) && chatMessagesList.length > 0) {
-    const mappedMsgs = chatMessagesList.map(m => ({
-      id: m.message_id || m.id || `msg-${Date.now()}`,
-      channelId: m.room_id || m.channelId || 'umum-tim',
-      senderId: m.sender_user_id || m.sender_id || m.senderId || 'u-srv',
-      senderName: m.sender_name || m.senderName || 'Anggota Tim',
-      senderEmail: String(m.sender_email || m.senderEmail || '').toLowerCase(),
-      senderInitials: m.sender_initials || m.senderInitials || initialsFromName(m.sender_name || 'AT'),
-      senderRole: m.sender_role || m.senderRole || ROLES.COPYWRITER,
-      senderAvatarClass: m.sender_avatar_class || m.senderAvatarClass || 'av-sand',
-      text: m.body_text || m.message_text || m.text || '',
-      timestamp: m.sent_time_label || m.timestamp || formatNowClock(),
-      readByEmails: Array.isArray(m.read_by_emails || m.readByEmails) ? (m.read_by_emails || m.readByEmails) : [],
-    }));
-    replaceArrayInPlace(chatMessages, mappedMsgs);
-    saveChatState();
+  if (Array.isArray(chatMessagesList)) {
+    const activeEmail = String(currentUser?.email || '').trim().toLowerCase();
+    const unreadLookup = roomUnreadMap && typeof roomUnreadMap === 'object' ? roomUnreadMap : {};
+    const mappedMsgs = chatMessagesList.map(m => {
+      const roomId = m.room_id || m.channelId || 'umum-tim';
+      const senderEmail = String(m.sender_email || m.senderEmail || '').trim().toLowerCase();
+      const rawReaders = Array.isArray(m.read_by_emails || m.readByEmails)
+        ? (m.read_by_emails || m.readByEmails).map(e => String(e || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      const readerSet = new Set(rawReaders);
+      if (senderEmail) readerSet.add(senderEmail);
+      // Jika server melaporkan unread_count === 0 untuk room ini, tandai sudah dibaca oleh user aktif
+      if (activeEmail && Object.prototype.hasOwnProperty.call(unreadLookup, roomId) && Number(unreadLookup[roomId]) === 0) {
+        readerSet.add(activeEmail);
+      }
+      return {
+        id: m.message_id || m.id || `msg-${Date.now()}`,
+        channelId: roomId,
+        senderId: m.sender_user_id || m.sender_id || m.senderId || 'u-srv',
+        senderName: m.sender_name || m.senderName || 'Anggota Tim',
+        senderEmail,
+        senderInitials: m.sender_initials || m.senderInitials || initialsFromName(m.sender_name || 'AT'),
+        senderRole: m.sender_role || m.senderRole || ROLES.COPYWRITER,
+        senderAvatarClass: m.sender_avatar_class || m.senderAvatarClass || 'av-sand',
+        text: m.body_text || m.message_text || m.text || '',
+        timestamp: m.sent_time_label || m.timestamp || formatNowClock(),
+        readByEmails: [...readerSet],
+      };
+    });
+    if (mappedMsgs.length > 0) {
+      replaceArrayInPlace(chatMessages, mappedMsgs);
+      saveChatState();
+    }
   }
 
   if (reports && typeof reports === 'object') {
     if (Array.isArray(reports.by_platform) && reports.by_platform.length > 0) {
-      replaceArrayInPlace(reportPlatformData, reports.by_platform);
+      const normalizedPlatforms = reports.by_platform.map(r => ({
+        platform: r.platform || r.platform_name || 'Lainnya',
+        planned: Number(r.planned ?? r.planned_count ?? 0),
+        done: Number(r.done ?? r.done_count ?? 0),
+        late: Number(r.late ?? r.late_count ?? 0),
+        rate: Number(r.rate ?? r.completion_rate ?? 0),
+      }));
+      replaceArrayInPlace(reportPlatformData, normalizedPlatforms);
     }
     if (Array.isArray(reports.by_member) && reports.by_member.length > 0) {
-      replaceArrayInPlace(reportMemberData, reports.by_member);
+      const normalizedMembers = reports.by_member.map(r => ({
+        name: r.name || r.member_display || 'Anggota Tim',
+        initials: r.initials || initialsFromName(r.name || r.member_display || 'AT'),
+        avatarClass: r.avatarClass || r.avatar_class || 'av-sand',
+        done: Number(r.done ?? r.done_count ?? 0),
+        ontime: Number(r.ontime ?? r.ontime_count ?? 0),
+        late: Number(r.late ?? r.late_count ?? 0),
+        rate: Number(r.rate ?? r.ontime_rate ?? 0),
+      }));
+      replaceArrayInPlace(reportMemberData, normalizedMembers);
     }
     if (Array.isArray(reports.by_period) && reports.by_period.length > 0) {
-      replaceArrayInPlace(reportPeriodData, reports.by_period);
+      const normalizedPeriods = reports.by_period.map(r => ({
+        period: r.period || r.period_label || '-',
+        total: Number(r.total ?? r.total_planned ?? 0),
+        done: Number(r.done ?? r.total_done ?? 0),
+      }));
+      replaceArrayInPlace(reportPeriodData, normalizedPeriods);
     }
   }
 
@@ -3936,4 +4193,5 @@ export function hydrateFromBackendPayload({
 }
 
 // Jalankan hidrasi awal (aman di browser maupun Node ESM check)
+hydrateCustomRoles();
 hydrateFromStorage();

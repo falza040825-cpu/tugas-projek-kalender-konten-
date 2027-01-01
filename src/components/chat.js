@@ -21,11 +21,27 @@ import {
 } from '../data/mockData.js';
 import { escapeHtml } from '../utils/helpers.js';
 import {
+  isBackendSessionActive,
+  syncChatFromBackend,
   syncChatSendMessage,
   syncChatCreateGroup,
   syncChatMarkRead,
 } from '../services/backendSync.js';
-import { isLocalCallPreviewEnabled } from '../config/appConfig.js';
+import {
+  connectCallSocket,
+  disconnectCallSocket,
+  setIncomingCallHandler,
+  startOutgoingCall,
+  acceptIncomingCall,
+  rejectIncomingCall,
+  toggleCallMic,
+  toggleCallCamera,
+  endActiveCall,
+} from '../services/callSignaling.js';
+
+const CHAT_POLL_INTERVAL_MS = 3500;
+let chatPollTimerId = null;
+let chatPollInFlight = false;
 
 const chatUiState = {
   activeChannelId: 'umum-tim',
@@ -36,11 +52,142 @@ const chatUiState = {
 // State panggilan WebRTC lokal (StudioFlow Meeting Room)
 let activeMeetingSession = null;
 
+export function stopChatLivePolling() {
+  if (chatPollTimerId !== null) {
+    clearInterval(chatPollTimerId);
+    chatPollTimerId = null;
+  }
+  chatPollInFlight = false;
+}
+
+function getRoomMessageSignature(roomId) {
+  return getChatMessagesByChannel(roomId)
+    .map(m => `${m.id}:${m.timestamp}:${m.text}`)
+    .join('\n');
+}
+
+function startChatLivePolling(isStillActiveFn, onSyncTick) {
+  stopChatLivePolling();
+  if (!isBackendSessionActive()) return;
+
+  const runTick = async () => {
+    if (typeof isStillActiveFn === 'function' && !isStillActiveFn()) {
+      stopChatLivePolling();
+      return;
+    }
+    if (!isBackendSessionActive()) {
+      stopChatLivePolling();
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (chatPollInFlight) return;
+
+    chatPollInFlight = true;
+    const roomId = chatUiState.activeChannelId;
+    const prevSig = getRoomMessageSignature(roomId);
+    try {
+      const res = await syncChatFromBackend();
+      if (res?.ok && typeof onSyncTick === 'function') {
+        const nextSig = getRoomMessageSignature(chatUiState.activeChannelId);
+        onSyncTick({ changed: nextSig !== prevSig });
+      }
+    } finally {
+      chatPollInFlight = false;
+    }
+  };
+
+  chatPollTimerId = setInterval(runTick, CHAT_POLL_INTERVAL_MS);
+}
+
 export function resetChatUiState() {
+  stopChatLivePolling();
   stopActiveMeetingSession();
+  disconnectCallSocket();
+  if (typeof document !== 'undefined') {
+    document.querySelector('#sf-incoming-call-popup')?.remove();
+  }
   chatUiState.activeChannelId = 'umum-tim';
   chatUiState.floatingOpen = false;
   chatUiState.floatingTab = 'channel';
+}
+
+/**
+ * Inisialisasi koneksi Socket.IO & listener pop-up "Panggilan Masuk" (Terima / Tolak)
+ * saat user sudah login.
+ */
+export function initGlobalCallListener(showToast) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const user = getCurrentUser();
+  if (!user?.id) return;
+
+  connectCallSocket(user);
+  setIncomingCallHandler((incomingData) => {
+    openIncomingCallPopup(incomingData, showToast);
+  });
+}
+
+function openIncomingCallPopup(incomingData, showToast) {
+  if (typeof document === 'undefined') return;
+  document.querySelector('#sf-incoming-call-popup')?.remove();
+
+  const caller = incomingData?.fromUser || {};
+  const callerName = caller.name || 'Anggota Tim';
+  const callerRole = caller.role || 'Tim Kreatif';
+  const isVideo = incomingData?.mode !== 'voice';
+
+  const popup = document.createElement('div');
+  popup.id = 'sf-incoming-call-popup';
+  popup.setAttribute('role', 'alertdialog');
+  popup.setAttribute('aria-modal', 'true');
+  popup.setAttribute('aria-label', `Panggilan masuk dari ${callerName}`);
+  popup.style.cssText = 'position:fixed;top:22px;right:22px;z-index:1200;width:min(340px,calc(100vw - 24px));background:rgba(18,16,14,0.96);border:1px solid rgba(245,158,11,0.55);border-radius:16px;padding:16px;box-shadow:0 20px 50px rgba(0,0,0,0.65),0 0 28px rgba(245,158,11,0.2);backdrop-filter:blur(20px);color:#F8FAFC;';
+
+  popup.innerHTML = `
+    <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px;">
+      <div style="width:44px;height:44px;border-radius:999px;background:linear-gradient(135deg,#F59E0B,#D97706);color:#18120A;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:16px;flex-shrink:0;">
+        ${escapeHtml(caller.avatar || callerName.slice(0, 2).toUpperCase())}
+      </div>
+      <div style="min-width:0;">
+        <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;color:#FBBF24;text-transform:uppercase;">
+          ${isVideo ? '📹 PANGGILAN VIDEO MASUK' : '📞 PANGGILAN SUARA MASUK'}
+        </div>
+        <strong style="font-size:15px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(callerName)}</strong>
+        <small style="font-size:11px;color:rgba(248,250,252,0.65);">${escapeHtml(callerRole)}</small>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <button type="button" id="btn-incoming-reject" style="height:38px;border-radius:10px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.18);color:#FCA5A5;font-weight:700;cursor:pointer;">
+        ✕ Tolak
+      </button>
+      <button type="button" id="btn-incoming-accept" style="height:38px;border-radius:10px;border:none;background:linear-gradient(135deg,#10B981,#059669);color:#FFFFFF;font-weight:700;cursor:pointer;">
+        ✓ Terima
+      </button>
+    </div>
+  `;
+
+  document.body.appendChild(popup);
+
+  popup.querySelector('#btn-incoming-reject')?.addEventListener('click', () => {
+    rejectIncomingCall(incomingData, 'Panggilan ditolak oleh penerima.');
+    popup.remove();
+    if (typeof showToast === 'function') showToast(`Panggilan dari ${callerName} ditolak.`);
+  });
+
+  popup.querySelector('#btn-incoming-accept')?.addEventListener('click', () => {
+    popup.remove();
+    openMeetingRoomOverlay({
+      roomMeta: {
+        id: incomingData?.roomId || 'dm-incoming',
+        kind: 'dm',
+        name: callerName,
+        partner: caller,
+        participants: [caller],
+      },
+      mode: isVideo ? 'video' : 'voice',
+      incomingData,
+      showToast,
+    });
+  });
 }
 
 function getActiveRoomMeta() {
@@ -81,6 +228,7 @@ function stopMediaStream(stream) {
 }
 
 function stopActiveMeetingSession() {
+  endActiveCall();
   if (!activeMeetingSession) return;
   if (activeMeetingSession.timerId) {
     clearInterval(activeMeetingSession.timerId);
@@ -94,9 +242,9 @@ function stopActiveMeetingSession() {
 }
 
 /**
- * Overlay StudioFlow Meeting Room — Real WebRTC (getUserMedia + getDisplayMedia)
+ * Overlay Panggilan Suara & Video (WebRTC + Socket.IO Signaling, tema gelap/emas)
  */
-async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
+async function openMeetingRoomOverlay({ roomMeta, mode = 'video', incomingData = null, showToast }) {
   if (typeof document === 'undefined') return;
   stopActiveMeetingSession();
 
@@ -104,9 +252,11 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
   if (!user) return;
 
   const isVideoMode = mode === 'video';
+  const partner = roomMeta?.partner || null;
   const participants = (roomMeta?.participants || []).filter(
     p => String(p.email || '').toLowerCase() !== String(user.email || '').toLowerCase()
   );
+  const targetPeer = partner || participants[0] || null;
 
   const session = {
     mode: isVideoMode ? 'video' : 'voice',
@@ -128,28 +278,28 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
   overlay.className = 'sf-meeting-overlay';
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-modal', 'true');
-  overlay.setAttribute('aria-label', `StudioFlow Meeting Room — ${session.roomName}`);
+  overlay.setAttribute('aria-label', `Panggilan ${session.roomName}`);
 
   overlay.innerHTML = `
     <div class="sf-meeting-shell">
       <header class="sf-meeting-head">
         <div class="sf-meeting-head-left">
-          <span class="sf-meeting-brand-badge">SF</span>
+          <span class="sf-meeting-brand-badge">MQ</span>
           <div>
             <div class="sf-meeting-title-row">
-              <strong>StudioFlow Meeting Room</strong>
+              <strong>${escapeHtml(session.roomName)}</strong>
               <span class="sf-meeting-mode-pill" id="sf-meeting-mode-pill">
                 ${isVideoMode ? '📹 Video Call' : '📞 Voice Call'}
               </span>
             </div>
-            <small>${escapeHtml(session.roomName)} · ${participants.length + 1} peserta</small>
+            <small id="sf-call-state-text">${incomingData ? 'Menyambungkan panggilan masuk...' : 'Memanggil...'}</small>
           </div>
         </div>
         <div class="sf-meeting-head-right">
           <span class="sf-meeting-timer" id="sf-meeting-timer" aria-live="off">00:00</span>
           <span class="sf-meeting-live-chip">
             <span class="sf-meeting-live-dot" aria-hidden="true"></span>
-            WebRTC Lokal
+            WebRTC
           </span>
         </div>
       </header>
@@ -157,7 +307,7 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
       <div id="sf-meeting-status-banner" class="sf-meeting-status-banner" style="display:none;"></div>
 
       <div class="sf-meeting-stage" id="sf-meeting-stage">
-        <!-- Screen Share Tile (Hidden until active) -->
+        <!-- Screen Share Tile -->
         <div id="sf-screen-tile" class="sf-meeting-tile sf-meeting-screen-tile" style="display:none;">
           <video id="sf-screen-video" autoplay playsinline class="sf-meeting-video"></video>
           <div class="sf-tile-footer">
@@ -165,7 +315,7 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
           </div>
         </div>
 
-        <!-- Local User Tile (Real Camera / Mic WebRTC Preview) -->
+        <!-- Local User Tile -->
         <div class="sf-meeting-tile sf-meeting-local-tile" id="sf-local-tile">
           <video id="sf-local-video" autoplay muted playsinline class="sf-meeting-video" style="display:none;"></video>
           <div id="sf-local-avatar-fallback" class="sf-tile-avatar-stage">
@@ -181,27 +331,22 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
           </div>
         </div>
 
-        <!-- Remote Participant Tiles (Simulasi Ruang Rapat Tim) -->
-        ${(participants.length > 0 ? participants.slice(0, 5) : [{
-          name: 'Tim Kreatif YMQ',
-          initials: 'YM',
-          role: 'Channel Tim',
-          avatarClass: 'av-lav',
-        }]).map((p, idx) => `
-          <div class="sf-meeting-tile sf-meeting-remote-tile">
-            <div class="sf-tile-avatar-stage">
-              <div class="sf-tile-avatar-ring ${idx === 0 ? 'is-speaking' : ''}">
-                <span class="sf-tile-avatar-circle ${escapeHtml(p.avatarClass || 'av-lav')}">${escapeHtml(p.initials || 'TM')}</span>
-              </div>
-              <strong>${escapeHtml(p.name)}</strong>
-              <small>${idx === 0 ? 'Tersambung · Audio Jernih' : 'Di Ruang Rapat'}</small>
+        <!-- Remote Peer Tile (Live WebRTC Video & Audio) -->
+        <div class="sf-meeting-tile sf-meeting-remote-tile" id="sf-remote-tile">
+          <video id="sf-remote-video" autoplay playsinline class="sf-meeting-video" style="display:none;"></video>
+          <audio id="sf-remote-audio" autoplay playsinline style="display:none;"></audio>
+          <div id="sf-remote-avatar-fallback" class="sf-tile-avatar-stage">
+            <div class="sf-tile-avatar-ring is-speaking">
+              <span class="sf-tile-avatar-circle ${escapeHtml(targetPeer?.avatarClass || 'av-lav')}">${escapeHtml(targetPeer?.initials || targetPeer?.avatar || 'TM')}</span>
             </div>
-            <div class="sf-tile-footer">
-              <span>${escapeHtml(p.name)} · ${escapeHtml(p.role || 'Tim')}</span>
-              <span class="sf-tile-mic-pill">🟢 Online</span>
-            </div>
+            <strong>${escapeHtml(targetPeer?.name || session.roomName)}</strong>
+            <small id="sf-remote-status-label">${incomingData ? 'Menyambungkan...' : 'Memanggil...'}</small>
           </div>
-        `).join('')}
+          <div class="sf-tile-footer">
+            <span>${escapeHtml(targetPeer?.name || session.roomName)} · ${escapeHtml(targetPeer?.role || 'Tim')}</span>
+            <span id="sf-remote-conn-pill" class="sf-tile-mic-pill">⏳ Menunggu</span>
+          </div>
+        </div>
       </div>
 
       <footer class="sf-meeting-controls">
@@ -219,7 +364,7 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
         </button>
         <button type="button" id="btn-call-hangup" class="sf-call-hangup-btn">
           <span aria-hidden="true">📞</span>
-          <span>Tutup Panggilan</span>
+          <span>Akhiri Panggilan</span>
         </button>
       </footer>
     </div>
@@ -228,11 +373,17 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
   document.body.appendChild(overlay);
 
   const timerEl = overlay.querySelector('#sf-meeting-timer');
+  const callStateTextEl = overlay.querySelector('#sf-call-state-text');
   const statusBanner = overlay.querySelector('#sf-meeting-status-banner');
   const localVideoEl = overlay.querySelector('#sf-local-video');
   const localFallbackEl = overlay.querySelector('#sf-local-avatar-fallback');
   const localHintEl = overlay.querySelector('#sf-local-media-hint');
   const localMicPill = overlay.querySelector('#sf-local-mic-pill');
+  const remoteVideoEl = overlay.querySelector('#sf-remote-video');
+  const remoteAudioEl = overlay.querySelector('#sf-remote-audio');
+  const remoteFallbackEl = overlay.querySelector('#sf-remote-avatar-fallback');
+  const remoteStatusEl = overlay.querySelector('#sf-remote-status-label');
+  const remoteConnPill = overlay.querySelector('#sf-remote-conn-pill');
   const modePill = overlay.querySelector('#sf-meeting-mode-pill');
   const screenTile = overlay.querySelector('#sf-screen-tile');
   const screenVideoEl = overlay.querySelector('#sf-screen-video');
@@ -250,20 +401,14 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
   const syncLocalVideoUi = () => {
     const videoTracks = session.localStream?.getVideoTracks?.() || [];
     const hasLiveVideo = session.camEnabled && videoTracks.some(t => t.readyState === 'live' && t.enabled);
-    if (localVideoEl) {
-      localVideoEl.style.display = hasLiveVideo ? 'block' : 'none';
-    }
-    if (localFallbackEl) {
-      localFallbackEl.style.display = hasLiveVideo ? 'none' : 'flex';
-    }
+    if (localVideoEl) localVideoEl.style.display = hasLiveVideo ? 'block' : 'none';
+    if (localFallbackEl) localFallbackEl.style.display = hasLiveVideo ? 'none' : 'flex';
     if (btnCam) {
       btnCam.classList.toggle('is-off', !hasLiveVideo);
       btnCam.setAttribute('aria-pressed', String(!hasLiveVideo));
       btnCam.innerHTML = `<span aria-hidden="true">📹</span><span>${hasLiveVideo ? 'Matikan Kamera' : 'Nyalakan Kamera'}</span>`;
     }
-    if (modePill) {
-      modePill.textContent = hasLiveVideo ? '📹 Video Call' : '📞 Voice Call';
-    }
+    if (modePill) modePill.textContent = hasLiveVideo ? '📹 Video Call' : '📞 Voice Call';
     if (localHintEl && !hasLiveVideo) {
       localHintEl.textContent = session.mediaError
         ? session.mediaError
@@ -272,8 +417,6 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
   };
 
   const syncMicUi = () => {
-    const audioTracks = session.localStream?.getAudioTracks?.() || [];
-    audioTracks.forEach(t => { t.enabled = !session.micMuted; });
     if (btnMic) {
       btnMic.classList.toggle('is-off', session.micMuted);
       btnMic.setAttribute('aria-pressed', String(session.micMuted));
@@ -285,67 +428,86 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', showToast }) {
     }
   };
 
-  // Mulai timer durasi panggilan
-  session.timerId = setInterval(() => {
-    session.seconds += 1;
-    if (timerEl) timerEl.textContent = formatCallDuration(session.seconds);
-  }, 1000);
-
-  // Minta akses WebRTC kamera & mikrofon nyata via navigator.mediaDevices.getUserMedia
-  const acquireMedia = async (wantVideo) => {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      session.mediaError = 'Perangkat/browser tidak mendukung WebRTC getUserMedia (Mode pratinjau audio/avatar).';
-      showBanner(session.mediaError);
-      syncLocalVideoUi();
-      return false;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: wantVideo ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' } : false,
-      });
-      stopMediaStream(session.localStream);
-      session.localStream = stream;
-      session.mediaError = '';
-      showBanner('');
-      if (localVideoEl) {
-        localVideoEl.srcObject = stream;
-      }
-      syncMicUi();
-      syncLocalVideoUi();
-      return true;
-    } catch (err) {
-      session.camEnabled = false;
-      session.mediaError = `Izin kamera/mikrofon tidak diberikan (${err?.name || 'Blocked'}). Meeting Room tetap aktif dalam mode pratinjau.`;
-      showBanner(session.mediaError);
-      syncLocalVideoUi();
-      return false;
-    }
+  const startDurationTimer = () => {
+    if (session.timerId) return;
+    session.timerId = setInterval(() => {
+      session.seconds += 1;
+      if (timerEl) timerEl.textContent = formatCallDuration(session.seconds);
+    }, 1000);
   };
 
-  acquireMedia(isVideoMode);
+  const callCallbacks = {
+    onStateChange: (stateCode, label) => {
+      if (callStateTextEl) callStateTextEl.textContent = label;
+      if (remoteStatusEl) remoteStatusEl.textContent = label;
+      if (stateCode === 'connected') {
+        startDurationTimer();
+        if (remoteConnPill) remoteConnPill.textContent = '🟢 Tersambung';
+      } else if (stateCode === 'calling') {
+        if (remoteConnPill) remoteConnPill.textContent = '📡 Memanggil...';
+      } else if (stateCode === 'offline') {
+        if (remoteConnPill) remoteConnPill.textContent = '⚪ Offline';
+      }
+    },
+    onLocalStream: (stream) => {
+      session.localStream = stream;
+      session.mediaError = '';
+      if (localVideoEl) localVideoEl.srcObject = stream;
+      syncMicUi();
+      syncLocalVideoUi();
+    },
+    onRemoteStream: (stream) => {
+      const hasVideo = stream.getVideoTracks().length > 0;
+      if (remoteVideoEl) {
+        remoteVideoEl.srcObject = stream;
+        remoteVideoEl.style.display = hasVideo ? 'block' : 'none';
+      }
+      if (remoteAudioEl) {
+        remoteAudioEl.srcObject = stream;
+      }
+      if (remoteFallbackEl) {
+        remoteFallbackEl.style.display = hasVideo ? 'none' : 'flex';
+      }
+      if (remoteStatusEl) remoteStatusEl.textContent = 'Tersambung · Audio Aktif';
+      if (remoteConnPill) remoteConnPill.textContent = '🟢 Tersambung';
+      startDurationTimer();
+    },
+    onError: (msg) => {
+      session.mediaError = msg;
+      showBanner(msg);
+      syncLocalVideoUi();
+    },
+    onEnded: (reason) => {
+      stopActiveMeetingSession();
+      if (typeof showToast === 'function') showToast(reason || 'Panggilan berakhir.');
+    },
+  };
+
+  if (incomingData) {
+    acceptIncomingCall({ callerUser: user, incomingData, ...callCallbacks });
+  } else {
+    startOutgoingCall({
+      callerUser: user,
+      targetUserId: roomMeta?.kind === 'dm' ? (targetPeer?.id || '') : '',
+      targetEmail: targetPeer?.email || '',
+      targetName: targetPeer?.name || session.roomName,
+      roomId: roomMeta?.id || '',
+      mode: isVideoMode ? 'video' : 'voice',
+      ...callCallbacks,
+    });
+  }
 
   btnMic?.addEventListener('click', () => {
-    session.micMuted = !session.micMuted;
+    const enabled = toggleCallMic();
+    session.micMuted = enabled === false;
     syncMicUi();
     syncLocalVideoUi();
   });
 
   btnCam?.addEventListener('click', async () => {
-    const videoTracks = session.localStream?.getVideoTracks?.() || [];
-    if (!session.camEnabled) {
-      session.camEnabled = true;
-      if (videoTracks.length > 0 && videoTracks.some(t => t.readyState === 'live')) {
-        videoTracks.forEach(t => { t.enabled = true; });
-        syncLocalVideoUi();
-      } else {
-        await acquireMedia(true);
-      }
-    } else {
-      session.camEnabled = false;
-      videoTracks.forEach(t => { t.enabled = false; });
-      syncLocalVideoUi();
-    }
+    const enabled = await toggleCallCamera();
+    session.camEnabled = Boolean(enabled);
+    syncLocalVideoUi();
   });
 
   const stopScreenShare = () => {
@@ -493,8 +655,17 @@ function openCreateGroupModal(onCreated, showToast) {
     chatUiState.floatingTab = 'group';
     syncChatCreateGroup({
       name: res.group.name,
+      description: res.group.description,
       memberEmails: res.group.memberEmails,
-    }).catch(() => {});
+      groupRecord: res.group,
+    }).then((apiRes) => {
+      if (apiRes.ok && apiRes.synced) {
+        chatUiState.activeChannelId = res.group.id;
+        if (typeof onCreated === 'function') onCreated(res.group);
+      } else if (!apiRes.ok && !apiRes.isNetworkError && typeof showToast === 'function') {
+        showToast(`Grup dibuat lokal, tetapi gagal sinkron ke server: ${apiRes.error}`);
+      }
+    });
     if (typeof showToast === 'function') {
       showToast(`Grup "${res.group.name}" berhasil dibuat (${res.group.memberEmails.length} anggota)!`);
     }
@@ -635,15 +806,10 @@ export function renderChatPage() {
         <div>
           <span class="page-eyebrow">WORKSPACE / DISKUSI TIM</span>
           <h1 class="page-title">Diskusi Tim</h1>
-          <p class="page-sub">
-            Channel utama, grup diskusi kolaborasi, pesan pribadi 1-on-1, &amp; panggilan suara/video — aktif sebagai
-            <strong>${escapeHtml(user?.name || 'Pengguna')}</strong>
-            <span class="chat-role-badge ${activeRoleCls}">${escapeHtml(user?.role || '')}</span>.
-          </p>
         </div>
         <div class="chat-header-meta-pill">
           <span class="chat-live-dot" aria-hidden="true"></span>
-          <span>${isLocalCallPreviewEnabled() ? 'Riwayat lokal (<code>localStorage</code>) · WebRTC Call' : 'Diskusi Tim · Sinkronisasi Server'}</span>
+          <span>${escapeHtml(user?.name || 'Pengguna')} · ${escapeHtml(user?.role || '')}</span>
         </div>
       </div>
 
@@ -769,30 +935,28 @@ export function renderChatPage() {
               <p id="chat-page-ch-desc">${escapeHtml(activeRoom.description)}</p>
             </div>
 
-            ${isLocalCallPreviewEnabled() ? `
-              <div class="chat-header-call-actions">
-                <button
-                  type="button"
-                  class="chat-call-btn"
-                  data-start-call="voice"
-                  title="Mulai Telepon (Voice Call) di ${escapeHtml(activeRoom.name)}"
-                  aria-label="Mulai Telepon Voice Call"
-                >
-                  <span aria-hidden="true">📞</span>
-                  <span class="chat-call-btn-label">Telepon</span>
-                </button>
-                <button
-                  type="button"
-                  class="chat-call-btn is-video"
-                  data-start-call="video"
-                  title="Mulai Video Call di ${escapeHtml(activeRoom.name)}"
-                  aria-label="Mulai Video Call"
-                >
-                  <span aria-hidden="true">📹</span>
-                  <span class="chat-call-btn-label">Video Call</span>
-                </button>
-              </div>
-            ` : ''}
+            <div class="chat-header-call-actions">
+              <button
+                type="button"
+                class="chat-call-btn"
+                data-start-call="voice"
+                title="Mulai Telepon (Voice Call) di ${escapeHtml(activeRoom.name)}"
+                aria-label="Mulai Telepon Voice Call"
+              >
+                <span aria-hidden="true">📞</span>
+                <span class="chat-call-btn-label">Telepon</span>
+              </button>
+              <button
+                type="button"
+                class="chat-call-btn is-video"
+                data-start-call="video"
+                title="Mulai Video Call di ${escapeHtml(activeRoom.name)}"
+                aria-label="Mulai Video Call"
+              >
+                <span aria-hidden="true">📹</span>
+                <span class="chat-call-btn-label">Video Call</span>
+              </button>
+            </div>
           </header>
 
           <div
@@ -842,7 +1006,7 @@ export function attachChatPageEvents(rerenderApp, showToast) {
   }
   scrollFeedToBottom(feedEl);
 
-  const refreshChannelView = () => {
+  const refreshChannelView = ({ preserveScroll = false } = {}) => {
     const room = getActiveRoomMeta();
     const curUser = getCurrentUser();
     if (curUser) {
@@ -863,9 +1027,12 @@ export function attachChatPageEvents(rerenderApp, showToast) {
       chCountEl.textContent = `${getChatMessagesByChannel(room.id).length} pesan`;
     }
     if (feedEl) {
+      const wasNearBottom = (feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight) < 80;
       feedEl.innerHTML = renderMessageListMarkup(room.id, false);
       feedEl.setAttribute('aria-label', `Riwayat pesan ${room.name}`);
-      scrollFeedToBottom(feedEl);
+      if (!preserveScroll || wasNearBottom) {
+        scrollFeedToBottom(feedEl);
+      }
     }
     if (inputEl && curUser) {
       inputEl.placeholder = `Tulis pesan sebagai ${curUser.name} (${curUser.role}) di ${room.name}...`;
@@ -881,6 +1048,26 @@ export function attachChatPageEvents(rerenderApp, showToast) {
     syncChatUnreadBadges();
   };
 
+  // Tarik pesan terbaru dari backend segera saat halaman Diskusi Tim dibuka + auto-polling tiap 3.5 detik
+  if (isBackendSessionActive()) {
+    syncChatFromBackend().then((res) => {
+      if (res?.ok && document.querySelector('#chat-page-messages')) {
+        refreshChannelView({ preserveScroll: false });
+      }
+    });
+
+    startChatLivePolling(
+      () => Boolean(document.querySelector('#chat-page-messages')),
+      ({ changed }) => {
+        if (changed) {
+          refreshChannelView({ preserveScroll: true });
+        } else {
+          syncChatUnreadBadges();
+        }
+      }
+    );
+  }
+
   document.querySelectorAll('[data-chat-channel]').forEach(btn => {
     btn.addEventListener('click', () => {
       const nextId = btn.dataset.chatChannel;
@@ -888,6 +1075,13 @@ export function attachChatPageEvents(rerenderApp, showToast) {
       chatUiState.activeChannelId = nextId;
       refreshChannelView();
       inputEl?.focus();
+      if (isBackendSessionActive()) {
+        syncChatFromBackend().then((res) => {
+          if (res?.ok && chatUiState.activeChannelId === nextId && document.querySelector('#chat-page-messages')) {
+            refreshChannelView({ preserveScroll: true });
+          }
+        });
+      }
     });
   });
 
@@ -909,13 +1103,14 @@ export function attachChatPageEvents(rerenderApp, showToast) {
     });
   });
 
-  formEl?.addEventListener('submit', (e) => {
+  formEl?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = inputEl?.value?.trim() || '';
     if (!text) return;
 
+    const targetRoomId = chatUiState.activeChannelId;
     const sent = sendChatMessage({
-      channelId: chatUiState.activeChannelId,
+      channelId: targetRoomId,
       text,
     });
 
@@ -923,7 +1118,14 @@ export function attachChatPageEvents(rerenderApp, showToast) {
       if (inputEl) inputEl.value = '';
       refreshChannelView();
       inputEl?.focus();
-      syncChatSendMessage(chatUiState.activeChannelId, text).catch(() => {});
+
+      const apiRes = await syncChatSendMessage(targetRoomId, text);
+      if (!apiRes.ok && !apiRes.isNetworkError && typeof showToast === 'function') {
+        showToast(`Pesan gagal terkirim ke server: ${apiRes.error}`);
+      } else if (apiRes.ok && apiRes.synced) {
+        if (apiRes.data?.message_id) sent.id = apiRes.data.message_id;
+        if (apiRes.data?.sent_time_label) sent.timestamp = apiRes.data.sent_time_label;
+      }
     } else if (typeof showToast === 'function') {
       showToast('Gagal mengirim pesan: pastikan sesi pengguna aktif.');
     }
@@ -1027,26 +1229,24 @@ export function renderFloatingChatWidget(currentRoute) {
             <small>Ruang: ${escapeHtml(activeRoom.name)}</small>
           </div>
           <div class="floating-chat-head-actions">
-            ${isLocalCallPreviewEnabled() ? `
-              <button
-                type="button"
-                class="floating-chat-icon-btn"
-                data-float-call="voice"
-                title="Mulai Telepon (Voice Call)"
-                aria-label="Mulai Telepon"
-              >
-                📞
-              </button>
-              <button
-                type="button"
-                class="floating-chat-icon-btn"
-                data-float-call="video"
-                title="Mulai Video Call"
-                aria-label="Mulai Video Call"
-              >
-                📹
-              </button>
-            ` : ''}
+            <button
+              type="button"
+              class="floating-chat-icon-btn"
+              data-float-call="voice"
+              title="Mulai Telepon (Voice Call)"
+              aria-label="Mulai Telepon"
+            >
+              📞
+            </button>
+            <button
+              type="button"
+              class="floating-chat-icon-btn"
+              data-float-call="video"
+              title="Mulai Video Call"
+              aria-label="Mulai Video Call"
+            >
+              📹
+            </button>
             <button
               type="button"
               id="btn-floating-chat-expand"
@@ -1193,7 +1393,24 @@ export function attachFloatingChatEvents(navigateTo, showToast) {
 
     if (chatUiState.floatingOpen) {
       refreshMiniFeed();
+      if (isBackendSessionActive()) {
+        syncChatFromBackend().then((res) => {
+          if (res?.ok && chatUiState.floatingOpen) refreshMiniFeed();
+        });
+        startChatLivePolling(
+          () => Boolean(chatUiState.floatingOpen && document.querySelector('#floating-chat-root.is-open')),
+          ({ changed }) => {
+            if (changed) {
+              refreshMiniFeed();
+            } else {
+              syncChatUnreadBadges();
+            }
+          }
+        );
+      }
       setTimeout(() => inputEl?.focus(), 60);
+    } else {
+      stopChatLivePolling();
     }
   };
 
@@ -1201,6 +1418,15 @@ export function attachFloatingChatEvents(navigateTo, showToast) {
 
   if (chatUiState.floatingOpen) {
     refreshMiniFeed();
+    if (isBackendSessionActive()) {
+      startChatLivePolling(
+        () => Boolean(chatUiState.floatingOpen && document.querySelector('#floating-chat-root.is-open')),
+        ({ changed }) => {
+          if (changed) refreshMiniFeed();
+          else syncChatUnreadBadges();
+        }
+      );
+    }
   }
 
   triggerBtn?.addEventListener('click', () => {
@@ -1236,13 +1462,14 @@ export function attachFloatingChatEvents(navigateTo, showToast) {
     });
   });
 
-  formEl?.addEventListener('submit', (e) => {
+  formEl?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const text = inputEl?.value?.trim() || '';
     if (!text) return;
 
+    const targetRoomId = chatUiState.activeChannelId;
     const sent = sendChatMessage({
-      channelId: chatUiState.activeChannelId,
+      channelId: targetRoomId,
       text,
     });
 
@@ -1250,7 +1477,14 @@ export function attachFloatingChatEvents(navigateTo, showToast) {
       if (inputEl) inputEl.value = '';
       refreshMiniFeed();
       inputEl?.focus();
-      syncChatSendMessage(chatUiState.activeChannelId, text).catch(() => {});
+
+      const apiRes = await syncChatSendMessage(targetRoomId, text);
+      if (!apiRes.ok && !apiRes.isNetworkError && typeof showToast === 'function') {
+        showToast(`Pesan gagal terkirim ke server: ${apiRes.error}`);
+      } else if (apiRes.ok && apiRes.synced) {
+        if (apiRes.data?.message_id) sent.id = apiRes.data.message_id;
+        if (apiRes.data?.sent_time_label) sent.timestamp = apiRes.data.sent_time_label;
+      }
     } else if (typeof showToast === 'function') {
       showToast('Gagal mengirim pesan: pastikan sesi pengguna aktif.');
     }

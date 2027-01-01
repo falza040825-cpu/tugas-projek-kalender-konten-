@@ -6,11 +6,13 @@
 
 import {
   ROLES,
-  INVITABLE_ROLES,
   MEMBER_STATUSES,
   usersData,
   rolesMatrix,
   availableRoles,
+  getAllAvailableRoles,
+  getInvitableRoles,
+  addCustomRole,
   getCurrentUser,
   quickSwitchRole,
   inviteTeamMember,
@@ -76,12 +78,12 @@ function renderRoleSimulator(currentRole) {
 }
 
 function renderInviteMemberPanel() {
+  const roleOptions = getInvitableRoles();
   return `
     <div class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
           <h2>Daftarkan Anggota Baru (Invite-Only)</h2>
-          <p>Daftarkan email & tugas anggota sebelum mereka mengaktifkan akun melalui tab <strong>Aktivasi Akun</strong> di halaman login.</p>
         </div>
         <span class="demo-badge">PRE-REGISTER</span>
       </div>
@@ -106,8 +108,17 @@ function renderInviteMemberPanel() {
           <div>
             <label class="form-label" for="inv-role">Tugas / Role *</label>
             <select id="inv-role" name="role" class="form-control">
-              ${INVITABLE_ROLES.map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('')}
+              ${roleOptions.map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('')}
+              <option value="__add_role__">+ Tambah Role / Lainnya...</option>
             </select>
+            <input
+              id="inv-custom-role"
+              type="text"
+              class="form-control"
+              placeholder="Ketik nama divisi/role baru, misal: Videografer, Admin"
+              style="display:none;margin-top:8px;"
+              maxlength="48"
+            />
           </div>
 
           <div class="team-invite-submit-wrap">
@@ -116,9 +127,6 @@ function renderInviteMemberPanel() {
             </button>
           </div>
         </div>
-        <p class="team-invite-note">
-          ℹ Anggota baru otomatis tercatat berstatus <strong>Menunggu Aktivasi</strong> dan dapat langsung melengkapi Nama Lengkap &amp; Kata Sandi pada tab <em>Aktivasi Akun (Pengguna Baru)</em>.
-        </p>
       </form>
     </div>
   `;
@@ -245,8 +253,17 @@ function openEditRoleModal(user, currentUser, renderApp, showToast) {
           <div>
             <label class="form-label" for="er-role">Tugas / Role</label>
             <select id="er-role" class="form-control" ${isSelfKetua ? 'disabled' : ''}>
-              ${availableRoles.map(r => `<option value="${escapeHtml(r)}" ${r === user.role ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}
+              ${getAllAvailableRoles().map(r => `<option value="${escapeHtml(r)}" ${r === user.role ? 'selected' : ''}>${escapeHtml(r)}</option>`).join('')}
+              ${!isSelfKetua ? `<option value="__add_role__">+ Tambah Role / Lainnya...</option>` : ''}
             </select>
+            <input
+              id="er-custom-role"
+              type="text"
+              class="form-control"
+              placeholder="Ketik nama divisi/role baru, misal: Videografer, Admin"
+              style="display:none;margin-top:8px;"
+              maxlength="48"
+            />
             ${isSelfKetua ? `<div style="font-size:10px;color:var(--color-ink-muted);margin-top:4px;">Role Ketua Tim yang sedang aktif login tidak dapat diturunkan sendiri.</div>` : ''}
           </div>
           <div>
@@ -280,9 +297,28 @@ function openEditRoleModal(user, currentUser, renderApp, showToast) {
     if (e.target.id === 'role-modal-backdrop') close();
   });
 
+  const erRoleSelect = document.querySelector('#er-role');
+  const erCustomRoleInput = document.querySelector('#er-custom-role');
+  erRoleSelect?.addEventListener('change', () => {
+    const isCustom = erRoleSelect.value === '__add_role__';
+    if (erCustomRoleInput) {
+      erCustomRoleInput.style.display = isCustom ? 'block' : 'none';
+      if (isCustom) erCustomRoleInput.focus();
+    }
+  });
+
   document.querySelector('#edit-role-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const newRole = isSelfKetua ? user.role : document.querySelector('#er-role').value;
+    let newRole = isSelfKetua ? user.role : erRoleSelect.value;
+    if (!isSelfKetua && newRole === '__add_role__') {
+      const customVal = erCustomRoleInput?.value?.trim() || '';
+      if (customVal.length < 2) {
+        showToast('Ketik nama divisi/role baru minimal 2 karakter.');
+        erCustomRoleInput?.focus();
+        return;
+      }
+      newRole = addCustomRole(customVal);
+    }
     const newStatus = isSelfKetua ? MEMBER_STATUSES.ACTIVE : document.querySelector('#er-status').value;
     updateMemberRoleAndStatus(user.id, newRole, newStatus);
     close();
@@ -383,9 +419,8 @@ export function renderUsers() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / MANAJEMEN TIM (KHUSUS KETUA TIM)</div>
+        <div class="eyebrow">WORKSPACE / MANAJEMEN TIM</div>
         <h1>Manajemen Tim</h1>
-        <p>Pendaftaran anggota berbasis <strong>Invite-Only</strong>, penugasan role (Copywriter / Editor), status aktivasi, dan matriks hak akses</p>
       </div>
     </div>
 
@@ -409,8 +444,8 @@ export function renderUsers() {
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val">${rolesMatrix.length}</span>
-        <span class="pip-stat-label">Peran inti RBAC</span>
+        <span class="pip-stat-val">${getAllAvailableRoles().length}</span>
+        <span class="pip-stat-label">Total divisi / role</span>
       </div>
     </div>
 
@@ -422,9 +457,8 @@ export function renderUsers() {
       <div class="panel-head" style="padding:18px 20px 0;">
         <div>
           <h2>Daftar Anggota Tim</h2>
-          <p>Hanya akun berstatus <strong>Aktif</strong> yang dapat masuk · Akun <strong>Menunggu Aktivasi</strong> perlu aktivasi mandiri via tab Aktivasi Akun</p>
         </div>
-        <span class="demo-badge">DATA TIM LOKAL</span>
+        <span class="demo-badge">DATA SERVER / DATABASE</span>
       </div>
       ${renderUsersTable(currentUser)}
     </div>
@@ -433,21 +467,11 @@ export function renderUsers() {
     <div class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2>Matriks Kemampuan 5 Peran Inti</h2>
-          <p>Ringkasan visibilitas menu & aksi antarmuka per peran · Keamanan server-side menunggu backend</p>
+          <h2>Matriks Kemampuan Peran Inti</h2>
         </div>
         <span class="demo-badge">RBAC MATRIX</span>
       </div>
       ${renderRolesMatrix(currentRole)}
-    </div>
-
-    <div class="demo-banner">
-      <span class="demo-banner-icon">✳</span>
-      <div class="demo-banner-content">
-        <strong>Manajemen Tim Invite-Only — Simulasi Lokal</strong>
-        <p>Semua pendaftaran email, aktivasi akun, perubahan role, dan penghapusan anggota tersimpan di <code>localStorage</code>. Pengiriman email undangan otomatis memerlukan backend.</p>
-      </div>
-      <span class="demo-badge">SIMULASI</span>
     </div>
   `;
 }
@@ -467,19 +491,41 @@ export function attachUsersEvents(renderApp, showToast) {
   const inviteForm = document.querySelector('#invite-member-form');
   const invEmailEl = document.querySelector('#inv-email');
   const invRoleEl = document.querySelector('#inv-role');
+  const invCustomRoleEl = document.querySelector('#inv-custom-role');
   const invErrEl = document.querySelector('#inv-error');
+
+  invRoleEl?.addEventListener('change', () => {
+    const isCustom = invRoleEl.value === '__add_role__';
+    if (invCustomRoleEl) {
+      invCustomRoleEl.style.display = isCustom ? 'block' : 'none';
+      if (isCustom) invCustomRoleEl.focus();
+    }
+  });
 
   inviteForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const submitBtn = document.querySelector('#btn-invite-submit');
     const origHtml = submitBtn?.innerHTML || '';
+    const emailVal = invEmailEl?.value || '';
+    let roleVal = invRoleEl?.value || ROLES.COPYWRITER;
+    if (roleVal === '__add_role__') {
+      const customVal = invCustomRoleEl?.value?.trim() || '';
+      if (customVal.length < 2) {
+        if (invErrEl) {
+          invErrEl.textContent = 'Ketik nama divisi/role baru minimal 2 karakter (misal: Videografer, Admin).';
+          invErrEl.style.display = 'block';
+        }
+        invCustomRoleEl?.focus();
+        return;
+      }
+      roleVal = addCustomRole(customVal);
+    }
+
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.textContent = 'Mendaftarkan...';
     }
 
-    const emailVal = invEmailEl?.value || '';
-    const roleVal = invRoleEl?.value || ROLES.COPYWRITER;
     const res = inviteTeamMember({
       email: emailVal,
       role: roleVal,

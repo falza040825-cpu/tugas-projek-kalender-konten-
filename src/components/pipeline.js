@@ -18,6 +18,7 @@ import {
   getKetuaStageForItem,
   getPreviousStageInfo,
   getMemberColumnForItem,
+  isPublishedArchived,
   ketuaBatchApproveColumn,
   undoKetuaStage,
 } from '../data/mockData.js';
@@ -173,7 +174,13 @@ function renderKetuaCard(item, stage) {
 }
 
 function renderKetuaColumn(stage, items) {
-  const stageItems = items.filter(i => getKetuaStageForItem(i) === stage.id);
+  const allStageItems = items.filter(i => getKetuaStageForItem(i) === stage.id);
+  const archivedCount = stage.id === 'published'
+    ? allStageItems.filter(i => isPublishedArchived(i)).length
+    : 0;
+  const stageItems = stage.id === 'published'
+    ? allStageItems.filter(i => !isPublishedArchived(i))
+    : allStageItems;
   const selectedSet = getBatchSet(stage.id);
   // Bersihkan ID yang sudah pindah kolom
   [...selectedSet].forEach(id => {
@@ -190,6 +197,13 @@ function renderKetuaColumn(stage, items) {
         ${urgentCount > 0 ? `<span class="pip-col-urgent-dot" title="${urgentCount} kiriman PENTING">${urgentCount}!</span>` : ''}
         <span class="pip-count-badge">${stageItems.length}</span>
       </div>
+
+      ${stage.id === 'published' && archivedCount > 0 ? `
+        <div class="pip-col-batch-bar" style="justify-content:space-between;background:rgba(16,185,129,0.08);border-color:rgba(16,185,129,0.22);">
+          <span style="font-size:10.5px;color:#A7F3D0;">📦 ${archivedCount} konten &gt;30 hari diarsipkan</span>
+          <button type="button" class="btn-secondary" data-route="Laporan" style="padding:3px 8px;font-size:10px;height:auto;">Lihat Laporan →</button>
+        </div>
+      ` : ''}
 
       ${stage.batchable && stageItems.length > 0 ? `
         <div class="pip-col-batch-bar">
@@ -342,7 +356,7 @@ function renderPipelineStats(items, role) {
     const urgentCount = items.filter(i => i.submissionUrgency === 'Penting').length;
     const waitingReviewCount = items.filter(i => Boolean(i.pendingChairmanReviewRole) || getKetuaStageForItem(i) === 'review').length;
     const readyCount = items.filter(i => getKetuaStageForItem(i) === 'siap').length;
-    const publishedCount = items.filter(i => getKetuaStageForItem(i) === 'published').length;
+    const publishedCount = items.filter(i => getKetuaStageForItem(i) === 'published' && !isPublishedArchived(i)).length;
 
     return `
       <div class="pip-stats pip-stats-grid-ketua">
@@ -415,9 +429,8 @@ export function renderPipeline() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / ALUR PRODUKSI (${escapeHtml(role.toUpperCase())})</div>
+        <div class="eyebrow">WORKSPACE / ALUR PRODUKSI</div>
         <h1>Alur Produksi</h1>
-        <p>${escapeHtml(roleDesc)}</p>
       </div>
       ${isKetua ? `
         <button type="button" class="btn-primary" id="btn-pip-new"><span>＋</span> Tambah Konten Baru</button>
@@ -452,15 +465,6 @@ export function renderPipeline() {
       ${isKetua
         ? `<div class="pip-board pip-board-ketua" id="pip-board" aria-label="Board 8 tahap alur produksi Ketua Tim">${KETUA_PIPELINE_STAGES.map(st => renderKetuaColumn(st, items)).join('')}</div>`
         : renderMemberBoard(items, role)}
-    </div>
-
-    <div class="demo-banner" style="margin-top:24px;">
-      <span class="demo-banner-icon">✳</span>
-      <div class="demo-banner-content">
-        <strong>Alur Produksi 5 Peran &amp; Media IndexedDB — Simulasi Lokal</strong>
-        <p>File media disimpan di IndexedDB browser (<code>studioflow_media_db</code>), dan seluruh status, estafet, recall revisi, serta ACC sinkron langsung ke Kalender, Notifikasi, dan Aset &amp; File.</p>
-      </div>
-      <span class="demo-badge">SIMULASI</span>
     </div>
   `;
 }

@@ -25,6 +25,7 @@ import {
   addCustomCategory,
   getPeopleForRoleKey,
   addPersonToRole,
+  getTodayIsoLocal,
   computeAutoInitialStatus,
   getDisplayWorkflowStage,
   createContentItem,
@@ -205,9 +206,11 @@ export function openDeleteContentConfirmModal(itemId, renderApp, showToast, onAf
 // 1. Modal Buat Konten / Tugas Baru (Dapat Diakses Semua 5 Peran)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export function openNewContentModal(renderApp, showToast, defaultDate = '2026-10-20') {
+export function openNewContentModal(renderApp, showToast, defaultDate = '') {
   const user = getCurrentUser();
   if (!user) return;
+  const todayIso = getTodayIsoLocal();
+  const resolvedPubDate = defaultDate || todayIso;
 
   const isKetua = user.role === ROLES.KETUA_TIM;
   const modalContainer = document.querySelector('#modal-container');
@@ -331,11 +334,11 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '2026-10
           <div class="form-grid-3">
             <div>
               <label class="form-label" for="nc-prod-date">Tanggal Produksi</label>
-              <input id="nc-prod-date" type="date" class="form-control" value="2026-10-16" />
+              <input id="nc-prod-date" type="date" class="form-control" value="${escapeHtml(todayIso)}" />
             </div>
             <div>
               <label class="form-label" for="nc-pub-date">Tanggal Publikasi (Deadline) *</label>
-              <input id="nc-pub-date" type="date" class="form-control" value="${escapeHtml(defaultDate)}" />
+              <input id="nc-pub-date" type="date" class="form-control" value="${escapeHtml(resolvedPubDate)}" />
               <div id="nc-date-error" class="form-error" role="alert" style="display:none;"></div>
             </div>
             <div>
@@ -599,7 +602,7 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '2026-10
     const category = (categorySelect?.value && categorySelect.value !== '__add_category__')
       ? categorySelect.value
       : lastValidCategory;
-    const prodDate = document.querySelector('#nc-prod-date')?.value || '2026-10-16';
+    const prodDate = document.querySelector('#nc-prod-date')?.value || getTodayIsoLocal();
     const pubDate = document.querySelector('#nc-pub-date')?.value || '';
     const priority = document.querySelector('#nc-priority')?.value || 'Normal';
     const inspirationUrl = document.querySelector('#nc-inspiration-url')?.value.trim() || '';

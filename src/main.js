@@ -41,6 +41,7 @@ import {
   renderFloatingChatWidget,
   attachFloatingChatEvents,
   resetChatUiState,
+  initGlobalCallListener,
 } from './components/chat.js';
 import { openNewContentModal } from './components/contentModal.js';
 import { onUnauthorized } from './services/apiClient.js';
@@ -132,7 +133,6 @@ function renderApp() {
       state.cinematicDashboardEnter = Boolean(opts.cinematic);
       renderApp();
       state.cinematicDashboardEnter = false;
-      startLivePolling(() => renderApp());
       if (!opts.cinematic) {
         showToast(`Selamat datang, ${loggedUser.name} · Peran terdeteksi: ${loggedUser.role}`);
       }
@@ -219,6 +219,7 @@ function renderApp() {
   }
 
   attachFloatingChatEvents(navigateTo, showToast);
+  initGlobalCallListener(showToast);
 }
 
 function isItemVisibleForRole(item, role) {
@@ -262,13 +263,8 @@ function findGlobalResults(query) {
     }
   });
 
-  Object.values(sotDocs).forEach(doc => {
-    if (doc.title.toLowerCase().includes(q) || doc.filename.toLowerCase().includes(q) || doc.subtitle.toLowerCase().includes(q)) {
-      results.push({ type: 'Dokumen SOT', title: doc.title, meta: doc.filename, route: 'Dokumen SOT', docKey: doc.id });
-    }
-  });
-
   navigationItems.forEach(nav => {
+    if (nav.category === 'sot') return;
     if (canAccessRoute(role, nav.id) && nav.label.toLowerCase().includes(q)) {
       results.push({ type: 'Halaman', title: nav.label, meta: 'Navigasi menu', route: nav.id });
     }
@@ -583,8 +579,7 @@ onUnauthorized((msg) => {
 
 renderApp();
 
-// Jika JWT tersimpan di localStorage, verifikasi sesi ke Backend API & aktifkan sinkronisasi berkala
+// Jika JWT tersimpan di localStorage, verifikasi sesi & sinkronkan 1x saat halaman dibuka (tanpa auto-reload global)
 bootstrapBackendSession(() => {
   renderApp();
-  startLivePolling(() => renderApp());
 });

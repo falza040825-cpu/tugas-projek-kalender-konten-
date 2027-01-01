@@ -11,13 +11,15 @@ import {
   ROLES,
   TEAM_ROLE_DEFS,
   WORKFLOW_STATUSES,
+  MEMBER_SIMPLE_STATUSES,
   calendarItems,
   getCurrentUser,
   getAllPlatforms,
   getAllCategories,
-  getDisplayWorkflowStage,
+  getTodayIsoLocal,
+  getSyncedPipelineStatus,
   isItemAssignedToRoleOrUser,
-  getPersonalStatusForRole,
+  getMemberSimpleStatus,
 } from '../data/mockData.js';
 import {
   openNewContentModal,
@@ -27,24 +29,23 @@ import {
 } from './contentModal.js';
 import { escapeHtml, normalizePlatformClass } from '../utils/helpers.js';
 
-const DEMO_TODAY_REF = '2026-10-16';
-
 let calState = {
   view: 'monthly',
   filterPlatform: 'Semua',
   filterCategory: 'Semua',
   filterStatus: 'Semua',
-  focusDate: new Date(2026, 9, 16),
+  focusDate: new Date(),
 };
 
 function getAvailableStatuses(role) {
   if (role === ROLES.KETUA_TIM) return ['Semua', ...WORKFLOW_STATUSES];
-  return ['Semua', 'Menunggu ACC Ketua', 'Proses Copywriter', 'Proses Talent', 'Siap Edit', 'Proses Desain Grafis', 'Siap Tayang'];
+  return ['Semua', ...MEMBER_SIMPLE_STATUSES];
 }
 
 function applyFilters(items, role) {
   const validStatuses = getAvailableStatuses(role);
   const activeStatus = validStatuses.includes(calState.filterStatus) ? calState.filterStatus : validStatuses[0];
+  const isKetua = role === ROLES.KETUA_TIM;
 
   return items.filter(item => {
     const okP =
@@ -52,11 +53,13 @@ function applyFilters(items, role) {
       item.platform === calState.filterPlatform ||
       (calState.filterPlatform !== 'Semua Platform' && item.platform === 'Semua Platform');
     const okC = calState.filterCategory === 'Semua' || item.category === calState.filterCategory;
-    const displayStage = getDisplayWorkflowStage(item);
-    const okS =
-      activeStatus === 'Semua' ||
-      item.status === activeStatus ||
-      displayStage === activeStatus;
+    if (activeStatus === 'Semua') return okP && okC;
+    if (!isKetua) {
+      const simpleSt = getMemberSimpleStatus(item, role).label;
+      return okP && okC && simpleSt === activeStatus;
+    }
+    const syncedStage = getSyncedPipelineStatus(item);
+    const okS = item.status === activeStatus || syncedStage === activeStatus;
     return okP && okC && okS;
   });
 }
@@ -73,7 +76,15 @@ function formatDateStr(d) {
 }
 
 function isTodayStr(dateStr) {
-  return dateStr === DEMO_TODAY_REF;
+  return dateStr === getTodayIsoLocal();
+}
+
+function formatTodayIndonesianLabel() {
+  return new Date().toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
 function formatWeekLabel(base) {
@@ -194,8 +205,9 @@ function renderMonthly(items, role) {
       <button type="button" class="cal-nav-btn" id="cal-prev" aria-label="Bulan sebelumnya">←</button>
       <div style="text-align:center;">
         <strong>${monthName}</strong>
-        <div style="font-size:10.5px;color:var(--color-ink-muted);font-weight:500;">
-          Klik kotak tanggal untuk membuka detail jadwal · Referensi hari ini: 16 Okt 2026
+        <div style="font-size:10.5px;color:var(--color-ink-muted);font-weight:500;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:2px;">
+          <span>Klik kotak tanggal untuk detail jadwal · Hari ini: ${escapeHtml(formatTodayIndonesianLabel())}</span>
+          <button type="button" class="btn-secondary" id="cal-today" style="padding:2px 8px;font-size:10px;height:auto;border-radius:999px;">Hari Ini</button>
         </div>
       </div>
       <button type="button" class="cal-nav-btn" id="cal-next" aria-label="Bulan berikutnya">→</button>
@@ -287,7 +299,7 @@ function renderDaily(items, role) {
             <strong>${escapeHtml(item.title)}</strong>
             ${isKetua ? renderDivisionDots(item) : ''}
             <div class="cal-daily-meta">
-              <span class="status-pill ${item.statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(getDisplayWorkflowStage(item))}</span>
+              <span class="status-pill ${isKetua ? item.statusClass : getMemberSimpleStatus(item, role).cssClass}">${isKetua && item.isOverdue ? '⚑ ' : ''}${escapeHtml(isKetua ? getSyncedPipelineStatus(item) : getMemberSimpleStatus(item, role).label)}</span>
               <button type="button" class="btn-secondary cal-detail-trigger" data-cal-date="${escapeHtml(item.pubDate)}" style="margin-left:auto;padding:4px 10px;font-size:11px;">Lihat Detail</button>
             </div>
           </div>
@@ -317,13 +329,14 @@ function getMonthlySortedSchedule(items, user) {
   });
 
   // Urutkan jadwal tayang terdekat yang belum dipublikasikan di atas, lalu urutan tanggal tayang menaik
+  const todayIso = getTodayIsoLocal();
   const sorted = [...scoped].sort((a, b) => {
     const aPub = a.status === 'Dipublikasikan';
     const bPub = b.status === 'Dipublikasikan';
     if (aPub !== bPub) return aPub ? 1 : -1;
 
-    const aUpcoming = a.pubDate >= DEMO_TODAY_REF;
-    const bUpcoming = b.pubDate >= DEMO_TODAY_REF;
+    const aUpcoming = a.pubDate >= todayIso;
+    const bUpcoming = b.pubDate >= todayIso;
     if (!aPub && !bPub && aUpcoming !== bUpcoming) return aUpcoming ? -1 : 1;
 
     return String(a.pubDate || '').localeCompare(String(b.pubDate || ''));
@@ -331,7 +344,7 @@ function getMonthlySortedSchedule(items, user) {
 
   // 3 jadwal terdekat yang belum dipublikasikan mendapat highlight Urgent Reminder
   const unpublished = sorted.filter(i => i.status !== 'Dipublikasikan');
-  const upcomingFromToday = unpublished.filter(i => i.pubDate >= DEMO_TODAY_REF);
+  const upcomingFromToday = unpublished.filter(i => i.pubDate >= todayIso);
   const urgentPool = upcomingFromToday.length >= 3 ? upcomingFromToday : unpublished;
   const urgentIds = new Set(urgentPool.slice(0, 3).map(i => i.id));
 
@@ -361,8 +374,8 @@ function renderContentList(items, user) {
         </div>
         ${sorted.map(item => {
           const isUrgent = urgentIds.has(item.id);
-          const personalSt = !isKetua ? getPersonalStatusForRole(item, role) : null;
-          const statusLabel = isKetua ? getDisplayWorkflowStage(item) : personalSt.label;
+          const personalSt = !isKetua ? getMemberSimpleStatus(item, role) : null;
+          const statusLabel = isKetua ? getSyncedPipelineStatus(item) : personalSt.label;
           const statusCls = isKetua ? item.statusClass : personalSt.cssClass;
 
           return `
@@ -459,9 +472,8 @@ export function renderCalendar() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / KALENDER KONTEN (${escapeHtml(role.toUpperCase())})</div>
+        <div class="eyebrow">WORKSPACE / KALENDER KONTEN</div>
         <h1>Kalender Konten</h1>
-        <p>${escapeHtml(scopeDesc)}</p>
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
         ${activeFiltersCount > 0 ? `<button type="button" class="btn-secondary" id="cal-clear-filters">Hapus filter (${activeFiltersCount})</button>` : ''}
@@ -508,22 +520,13 @@ export function renderCalendar() {
           <h2>Daftar Konten Terjadwal — ${escapeHtml(monthLabel)} (${escapeHtml(role)})</h2>
           <p>
             ${isKetua
-              ? 'Menampilkan seluruh jadwal 1 bulan urut dari tanggal tayang terdekat. 3 jadwal paling dekat disorot sebagai pengingat <strong>Segera Tayang</strong>.'
-              : `Hanya menampilkan konten yang menugaskan peran <strong>${escapeHtml(role)}</strong> dengan 4 status personal (Belum, Lagi Proses, Revisi, Selesai) + sorotan 3 jadwal terdekat.`}
+              ? 'Menampilkan seluruh jadwal 1 bulan urut dari tanggal tayang terdekat. Status otomatis sinkron dengan Alur Produksi.'
+              : `Hanya menampilkan konten untuk peran <strong>${escapeHtml(role)}</strong> dengan 4 status ringkas (Belum Dikerjakan, Diproses, Menunggu ACC, Selesai).`}
           </p>
         </div>
         <span class="demo-badge">${monthlyTableItems.length} ITEM</span>
       </div>
       ${renderContentList(filtered, user)}
-    </div>
-
-    <div class="demo-banner">
-      <span class="demo-banner-icon">✳</span>
-      <div class="demo-banner-content">
-        <strong>Kalender Konten Dinamis & 5 Peran — Simulasi Lokal</strong>
-        <p>Platform baru, kategori baru, daftar orang per peran, penghapusan permanen, pengajuan ACC, serta progres divisi tersimpan di <code>localStorage</code> browser.</p>
-      </div>
-      <span class="demo-badge">SIMULASI</span>
     </div>
   `;
 }
@@ -566,9 +569,14 @@ export function attachCalendarEvents(renderApp, showToast) {
   document.querySelector('#cal-next')?.addEventListener('click', () => {
     const d = new Date(calState.focusDate);
     if (calState.view === 'monthly') d.setMonth(d.getMonth() + 1);
-    else if (calState.view === 'weekly') d.setDate(d.getDate() + 7);
+    else if (calState.view === 'weekly') d.setDate(d.getDate() - 7 + 14);
     else d.setDate(d.getDate() + 1);
     calState.focusDate = d;
+    renderApp();
+  });
+
+  document.querySelector('#cal-today')?.addEventListener('click', () => {
+    calState.focusDate = new Date();
     renderApp();
   });
 

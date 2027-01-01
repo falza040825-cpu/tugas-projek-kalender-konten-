@@ -69,48 +69,107 @@ function applyAssetFilters(items) {
   });
 }
 
-function renderLinkedContentLinks() {
-  const linked = contentItems.filter(c =>
-    isValidHttpUrl(c.rawFootageUrl) || isValidHttpUrl(c.outputUrl) || isValidHttpUrl(c.livePostUrl)
+function renderPublishedLinksContainer() {
+  const publishedItems = contentItems.filter(c =>
+    c.status === 'Dipublikasikan' || isValidHttpUrl(c.livePostUrl) || isValidHttpUrl(c.publishedUrl)
   );
-  if (linked.length === 0) return '';
 
   return `
-    <div class="panel" style="margin-bottom:20px;">
+    <!-- WADAH ATAS: Link Hasil Konten Tayang -->
+    <section class="panel" style="margin-bottom:24px;" aria-label="Wadah Atas: Link Hasil Konten Tayang">
       <div class="panel-head">
         <div>
-          <h2>Tautan Raw Footage &amp; Hasil Editan Konten</h2>
-          <p>Sinkron otomatis dari tautan Google Drive, Output Hasil Edit/Desain, &amp; Link Postingan Live di sesi lokal</p>
+          <span class="eyebrow" style="color:#6EE7B7;">WADAH 1 · PUBLIKASI MEDIA SOSIAL</span>
+          <h2 style="margin-top:4px;">Link Hasil Konten Tayang</h2>
+          <p>Daftar tautan (URL) resmi konten yang sudah diunggah &amp; dipublikasikan ke media sosial</p>
         </div>
-        <span class="demo-badge">${linked.length} KONTEN</span>
+        <span class="demo-badge" style="color:#6EE7B7;border-color:rgba(16,185,129,0.35);">${publishedItems.length} TAYANG</span>
+      </div>
+
+      ${publishedItems.length === 0 ? `
+        <div class="cal-empty-state" style="padding:28px 16px;">
+          Belum ada tautan konten tayang. Setelah Ketua Tim mempublikasikan konten di Alur Produksi beserta link postingannya, tautan akan otomatis muncul di wadah ini.
+        </div>
+      ` : `
+        <div class="asset-links-grid">
+          ${publishedItems.map(item => {
+            const liveUrl = isValidHttpUrl(item.livePostUrl) ? item.livePostUrl : (isValidHttpUrl(item.publishedUrl) ? item.publishedUrl : '');
+            return `
+              <div class="asset-link-card" style="border-color:rgba(16,185,129,0.28);">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                  <span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span>
+                  <span style="font-size:10px;font-weight:700;color:#6EE7B7;">📡 ${escapeHtml(item.pubDate || '')}</span>
+                </div>
+                <strong style="font-size:13px;color:var(--color-ink);display:block;margin-bottom:8px;">${escapeHtml(item.title)}</strong>
+                <div style="font-size:11px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  ${liveUrl ? `
+                    <a href="${escapeHtml(liveUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link" style="color:#6EE7B7;word-break:break-all;">
+                      🔗 Buka Postingan Live ↗
+                    </a>
+                  ` : `<span class="cl-muted">Link postingan live belum dicantumkan</span>`}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    </section>
+  `;
+}
+
+function renderProductionDeliverablesLinks() {
+  const prodItems = contentItems.filter(c =>
+    isValidHttpUrl(c.rawFootageUrl) ||
+    isValidHttpUrl(c.outputUrl) ||
+    Boolean(c.script && c.script.trim()) ||
+    Boolean(c.assignedTeam?.talent?.linkUrl) ||
+    Boolean(c.assignedTeam?.editor?.linkUrl) ||
+    Boolean(c.assignedTeam?.desainGrafis?.linkUrl)
+  );
+  if (prodItems.length === 0) return '';
+
+  return `
+    <div style="margin-bottom:18px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+        <div>
+          <strong style="font-size:13px;color:var(--color-ink);">Tautan Raw Footage, Skrip &amp; Hasil Produksi Divisi</strong>
+          <div style="font-size:11px;color:var(--color-ink-muted);">Video mentahan Talent, naskah Copywriter, hasil akhir Editor, dan desain akhir Desain Grafis</div>
+        </div>
+        <span class="demo-badge">${prodItems.length} KONTEN</span>
       </div>
       <div class="asset-links-grid">
-        ${linked.map(item => `
-          <div class="asset-link-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-              <span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span>
-              <span style="font-size:10px;font-weight:700;color:var(--color-ink-muted);">${escapeHtml(item.status)}</span>
+        ${prodItems.map(item => {
+          const talentLink = item.assignedTeam?.talent?.linkUrl || item.rawFootageUrl || '';
+          const editorLink = item.assignedTeam?.editor?.linkUrl || (item.assignedTeam?.editor?.enabled ? item.outputUrl : '') || '';
+          const designLink = item.assignedTeam?.desainGrafis?.linkUrl || (item.assignedTeam?.desainGrafis?.enabled ? item.outputUrl : '') || '';
+          return `
+            <div class="asset-link-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                <span class="platform-chip ${normalizePlatformClass(item.platform)}">${escapeHtml(item.platform)}</span>
+                <span style="font-size:10px;font-weight:700;color:var(--color-ink-muted);">${escapeHtml(item.status)}</span>
+              </div>
+              <strong style="font-size:13px;color:var(--color-ink);display:block;margin-bottom:8px;">${escapeHtml(item.title)}</strong>
+              <div style="display:flex;flex-direction:column;gap:5px;font-size:11px;">
+                ${item.script ? `<span class="cl-muted">✍️ Skrip Copywriter: ${escapeHtml(item.script.slice(0, 70))}${item.script.length > 70 ? '…' : ''}</span>` : ''}
+                ${isValidHttpUrl(talentLink) ? `
+                  <a href="${escapeHtml(talentLink)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">
+                    🎥 Video Mentahan / Raw Footage (Talent) ↗
+                  </a>
+                ` : ''}
+                ${isValidHttpUrl(editorLink) ? `
+                  <a href="${escapeHtml(editorLink)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">
+                    🎬 Video Hasil Akhir (Editor) ↗
+                  </a>
+                ` : ''}
+                ${isValidHttpUrl(designLink) ? `
+                  <a href="${escapeHtml(designLink)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">
+                    🎨 Desain Akhir (Desain Grafis) ↗
+                  </a>
+                ` : ''}
+              </div>
             </div>
-            <strong style="font-size:13px;color:var(--color-ink);display:block;margin-bottom:8px;">${escapeHtml(item.title)}</strong>
-            <div style="display:flex;flex-direction:column;gap:6px;font-size:11px;">
-              ${isValidHttpUrl(item.rawFootageUrl) ? `
-                <a href="${escapeHtml(item.rawFootageUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">
-                  📁 Raw Footage (Google Drive) ↗
-                </a>
-              ` : `<span class="cl-muted">📁 Raw Footage: belum dilampirkan</span>`}
-              ${isValidHttpUrl(item.outputUrl) ? `
-                <a href="${escapeHtml(item.outputUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">
-                  🎬 Hasil Editan / Desain ↗
-                </a>
-              ` : `<span class="cl-muted">🎬 Output: menunggu proses produksi</span>`}
-              ${isValidHttpUrl(item.livePostUrl) ? `
-                <a href="${escapeHtml(item.livePostUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link" style="color:#6EE7B7;">
-                  📡 Postingan Live ↗
-                </a>
-              ` : ''}
-            </div>
-          </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
     </div>
   `;
@@ -275,9 +334,8 @@ export function renderAssets() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / ASET &amp; FILE (INDEXEDDB)</div>
+        <div class="eyebrow">WORKSPACE / ASET &amp; FILE</div>
         <h1>Aset &amp; File</h1>
-        <p id="asset-count-info">Penyimpanan media berkapasitas besar (<code>studioflow_media_db</code>) &amp; sinkronisasi otomatis hasil ACC · ${filtered.length} dari ${total} file</p>
       </div>
       <div>
         <input
@@ -291,11 +349,23 @@ export function renderAssets() {
       </div>
     </div>
 
-    ${renderLinkedContentLinks()}
+    ${renderPublishedLinksContainer()}
 
-    <!-- Filter & Controls -->
-    <div class="panel" style="margin-bottom:20px;padding:16px 20px;">
-      <div class="asset-filter-bar">
+    <!-- WADAH BAWAH: Berkas & Aset Produksi -->
+    <section class="panel" style="margin-bottom:20px;padding:20px;" aria-label="Wadah Bawah: Berkas & Aset Produksi">
+      <div class="panel-head" style="margin-bottom:16px;">
+        <div>
+          <span class="eyebrow">WADAH 2 · MENTAHAN, SKRIP, AUDIO, VIDEO &amp; DESAIN</span>
+          <h2 style="margin-top:4px;">Berkas &amp; Aset Produksi</h2>
+          <p>Mencakup video mentahan, foto, skrip, audio, kiriman Talent, video akhir Editor, dan desain akhir Desain Grafis</p>
+        </div>
+        <span class="demo-badge">${filtered.length} BERKAS</span>
+      </div>
+
+      ${renderProductionDeliverablesLinks()}
+
+      <!-- Filter & Controls -->
+      <div class="asset-filter-bar" style="margin-bottom:16px;padding-top:14px;border-top:1px solid rgba(255,255,255,0.08);">
         <div class="task-search-wrap" style="max-width:280px;">
           <span class="search-icon" aria-hidden="true">🔍</span>
           <input
@@ -320,21 +390,12 @@ export function renderAssets() {
           <button type="button" class="view-toggle-btn ${assetState.viewMode === 'grid' ? 'active' : ''}" id="asset-view-grid" data-asset-view="grid" aria-label="Tampilan grid">⊞ Grid</button>
         </div>
       </div>
-    </div>
 
-    <!-- Asset Display -->
-    <div class="panel" id="asset-display-panel" style="margin-bottom:20px; ${assetState.viewMode === 'list' ? 'padding:0 0 8px;' : 'padding:20px;'}">
-      ${renderAssetDisplay(filtered)}
-    </div>
-
-    <div class="demo-banner">
-      <span class="demo-banner-icon">✳</span>
-      <div class="demo-banner-content">
-        <strong>Penyimpanan Media IndexedDB (<code>studioflow_media_db</code>)</strong>
-        <p>Video, gambar/desain, dan audio/backsound yang diunggah di sini maupun yang mendapat ACC Ketua Tim di Alur Produksi tersimpan lokal di IndexedDB browser dengan pemutar pratinjau langsung.</p>
+      <!-- Asset Display -->
+      <div id="asset-display-panel" style="${assetState.viewMode === 'list' ? 'padding:0;' : 'padding:4px 0;'}">
+        ${renderAssetDisplay(filtered)}
       </div>
-      <span class="demo-badge">INDEXEDDB</span>
-    </div>
+    </section>
   `;
 }
 

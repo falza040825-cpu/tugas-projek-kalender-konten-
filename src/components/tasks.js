@@ -6,14 +6,16 @@
 import {
   ROLES,
   WORKFLOW_STATUSES,
+  MEMBER_SIMPLE_STATUSES,
   STATUS_TO_META,
   taskItems,
   teamMembers,
   getCurrentUser,
   getRolePermissions,
-  isCopywriterQueueItem,
-  isEditorQueueItem,
-  isKetuaReviewItem,
+  isItemAssignedToRoleOrUser,
+  getSyncedPipelineStatus,
+  getMemberSimpleStatus,
+  getKetuaProgressSummary,
   updateContentByKetua,
 } from '../data/mockData.js';
 import { openNewContentModal, openContentWorkflowModal } from './contentModal.js';
@@ -27,18 +29,16 @@ let taskState = {
 };
 
 const PRIORITIES = ['Semua', 'Tinggi', 'Normal'];
-const COPYWRITER_STATUSES = ['Semua', 'Ide', 'Perlu Naskah', 'Revisi Naskah'];
 
 function getRoleBaseItems(role) {
-  if (role === ROLES.COPYWRITER) return taskItems.filter(isCopywriterQueueItem);
-  if (role === ROLES.EDITOR) return taskItems.filter(isEditorQueueItem);
-  return taskItems;
+  const user = getCurrentUser();
+  if (role === ROLES.KETUA_TIM) return taskItems;
+  return taskItems.filter(item => isItemAssignedToRoleOrUser(item, user || { role }));
 }
 
 function getAvailableStatusFilters(role) {
-  if (role === ROLES.COPYWRITER) return COPYWRITER_STATUSES;
-  if (role === ROLES.EDITOR) return ['Siap Edit'];
-  return ['Semua', ...WORKFLOW_STATUSES];
+  if (role === ROLES.KETUA_TIM) return ['Semua', ...WORKFLOW_STATUSES];
+  return ['Semua', ...MEMBER_SIMPLE_STATUSES];
 }
 
 function applyTaskFilters(role) {
@@ -47,11 +47,19 @@ function applyTaskFilters(role) {
   const effectiveStatus = validStatuses.includes(taskState.filterStatus)
     ? taskState.filterStatus
     : validStatuses[0];
+  const isKetua = role === ROLES.KETUA_TIM;
 
   return base.filter(item => {
-    const okS = effectiveStatus === 'Semua' || item.status === effectiveStatus;
+    let okS = true;
+    if (effectiveStatus !== 'Semua') {
+      if (isKetua) {
+        okS = item.status === effectiveStatus || getSyncedPipelineStatus(item) === effectiveStatus;
+      } else {
+        okS = getMemberSimpleStatus(item, role).label === effectiveStatus;
+      }
+    }
     const okP = taskState.filterPriority === 'Semua' || item.priority === taskState.filterPriority;
-    const okA = role !== ROLES.KETUA_TIM || taskState.filterAssignee === 'Semua' || item.assignee === taskState.filterAssignee;
+    const okA = !isKetua || taskState.filterAssignee === 'Semua' || item.assignee === taskState.filterAssignee;
     const okQ = !taskState.searchQuery ||
       item.title.toLowerCase().includes(taskState.searchQuery) ||
       item.project.toLowerCase().includes(taskState.searchQuery) ||
@@ -67,7 +75,7 @@ function activeFilterCount(role) {
     : validStatuses[0];
 
   return [
-    role !== ROLES.EDITOR && effectiveStatus !== 'Semua',
+    effectiveStatus !== 'Semua',
     taskState.filterPriority !== 'Semua',
     role === ROLES.KETUA_TIM && taskState.filterAssignee !== 'Semua',
     !!taskState.searchQuery,
@@ -171,14 +179,11 @@ function renderTaskTable(items, role) {
           <div class="task-col-priority">${priorityBadge(item.priority)}</div>
           <div class="task-col-status">
             ${isKetua ? `
-              <select class="status-select" data-task-id="${escapeHtml(item.id)}" aria-label="Ubah status ${escapeHtml(item.title)}">
-                ${WORKFLOW_STATUSES.map(s =>
-                  `<option value="${escapeHtml(s)}" ${s === item.status ? 'selected' : ''}>${escapeHtml(s)}</option>`
-                ).join('')}
-              </select>
-            ` : `
-              <span class="status-pill ${item.statusClass}">${escapeHtml(item.status)}</span>
-            `}
+              <span class="status-pill ${item.statusClass}" title="Status otomatis mengikuti posisi di Alur Produksi">${escapeHtml(getSyncedPipelineStatus(item))}</span>
+            ` : (() => {
+              const simple = getMemberSimpleStatus(item, role);
+              return `<span class="status-pill ${simple.cssClass}" title="Status otomatis mengikuti progres Alur Produksi">${escapeHtml(simple.label)}</span>`;
+            })()}
           </div>
           <div class="task-col-action">
             <button
@@ -211,84 +216,63 @@ function filterSelect(id, values, active, label) {
 }
 
 function renderTaskStats(role, baseItems) {
-  const totalInWorkspace = taskItems.length;
-  const siapEditCount = taskItems.filter(isEditorQueueItem).length;
-  const reviewCount = taskItems.filter(isKetuaReviewItem).length;
-  const doneCount = taskItems.filter(t => ['Siap Tayang', 'Dipublikasikan'].includes(t.status)).length;
-  const highCount = baseItems.filter(t => t.priority === 'Tinggi').length;
+  if (role !== ROLES.KETUA_TIM) {
+    const belumCount = baseItems.filter(i => getMemberSimpleStatus(i, role).label === 'Belum Dikerjakan').length;
+    const prosesCount = baseItems.filter(i => getMemberSimpleStatus(i, role).label === 'Diproses').length;
+    const accCount = baseItems.filter(i => getMemberSimpleStatus(i, role).label === 'Menunggu ACC').length;
+    const doneCount = baseItems.filter(i => getMemberSimpleStatus(i, role).label === 'Selesai').length;
 
-  if (role === ROLES.COPYWRITER) {
     return `
       <div class="pip-stats" id="task-stats-bar" style="margin-bottom:20px;">
         <div class="pip-stat-item">
-          <span class="pip-stat-val">${baseItems.length}</span>
-          <span class="pip-stat-label">Antrean naskah</span>
+          <span class="pip-stat-val">${belumCount}</span>
+          <span class="pip-stat-label">Belum Dikerjakan</span>
         </div>
         <div class="pip-stat-divider"></div>
         <div class="pip-stat-item">
-          <span class="pip-stat-val" style="color:var(--color-blush-ink)">${baseItems.filter(i => i.status === 'Revisi Naskah').length}</span>
-          <span class="pip-stat-label">Revisi naskah</span>
+          <span class="pip-stat-val" style="color:var(--color-sand-ink)">${prosesCount}</span>
+          <span class="pip-stat-label">Diproses</span>
         </div>
         <div class="pip-stat-divider"></div>
         <div class="pip-stat-item">
-          <span class="pip-stat-val" style="color:var(--color-sand-ink)">${highCount}</span>
-          <span class="pip-stat-label">Prioritas tinggi</span>
-        </div>
-        <div class="pip-stat-divider"></div>
-        <div class="pip-stat-item">
-          <span class="pip-stat-val" style="color:var(--color-sage-ink)">${siapEditCount}</span>
-          <span class="pip-stat-label">Sudah Siap Edit (Editor)</span>
-        </div>
-      </div>
-    `;
-  }
-
-  if (role === ROLES.EDITOR) {
-    return `
-      <div class="pip-stats" id="task-stats-bar" style="margin-bottom:20px;">
-        <div class="pip-stat-item">
-          <span class="pip-stat-val">${baseItems.length}</span>
-          <span class="pip-stat-label">Antrean "Siap Edit"</span>
-        </div>
-        <div class="pip-stat-divider"></div>
-        <div class="pip-stat-item">
-          <span class="pip-stat-val" style="color:var(--color-blush-ink)">${highCount}</span>
-          <span class="pip-stat-label">Prioritas tinggi</span>
-        </div>
-        <div class="pip-stat-divider"></div>
-        <div class="pip-stat-item">
-          <span class="pip-stat-val" style="color:var(--color-sand-ink)">${reviewCount}</span>
-          <span class="pip-stat-label">Menunggu Review Ketua</span>
+          <span class="pip-stat-val" style="color:var(--color-blush-ink)">${accCount}</span>
+          <span class="pip-stat-label">Menunggu ACC</span>
         </div>
         <div class="pip-stat-divider"></div>
         <div class="pip-stat-item">
           <span class="pip-stat-val" style="color:var(--color-sage-ink)">${doneCount}</span>
-          <span class="pip-stat-label">Disetujui / Tayang</span>
+          <span class="pip-stat-label">Selesai</span>
         </div>
       </div>
     `;
   }
 
+  const summary = getKetuaProgressSummary(taskItems);
   return `
-    <div class="pip-stats" id="task-stats-bar" style="margin-bottom:20px;">
+    <div class="pip-stats" id="task-stats-bar" style="margin-bottom:14px;flex-wrap:wrap;gap:12px;">
       <div class="pip-stat-item">
-        <span class="pip-stat-val">${totalInWorkspace}</span>
-        <span class="pip-stat-label">Total konten/tugas</span>
+        <span class="pip-stat-val">${summary.total}</span>
+        <span class="pip-stat-label">Total Konten/Tugas</span>
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val" style="color:var(--color-blush-ink)">${reviewCount}</span>
-        <span class="pip-stat-label">Menunggu Review</span>
+        <span class="pip-stat-val" style="color:rgba(255,255,255,0.78);">${summary.belumDikerjakan}</span>
+        <span class="pip-stat-label">Belum Dikerjakan</span>
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val" style="color:var(--color-sand-ink)">${siapEditCount}</span>
-        <span class="pip-stat-label">Siap Edit (Editor)</span>
+        <span class="pip-stat-val" style="color:#60A5FA;">${summary.prosesPerTim.total}</span>
+        <span class="pip-stat-label">Proses per Tim (CW:${summary.prosesPerTim.copywriter} · TL:${summary.prosesPerTim.talent} · ED:${summary.prosesPerTim.editor} · DG:${summary.prosesPerTim.desainGrafis})</span>
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">
-        <span class="pip-stat-val" style="color:var(--color-sage-ink)">${doneCount}</span>
-        <span class="pip-stat-label">Siap / Tayang</span>
+        <span class="pip-stat-val" style="color:var(--color-blush-ink)">${summary.menungguAcc}</span>
+        <span class="pip-stat-label">Menunggu ACC (Review)</span>
+      </div>
+      <div class="pip-stat-divider"></div>
+      <div class="pip-stat-item">
+        <span class="pip-stat-val" style="color:var(--color-sage-ink)">${summary.selesai}</span>
+        <span class="pip-stat-label">Selesai (Siap / Tayang)</span>
       </div>
     </div>
   `;
@@ -314,9 +298,8 @@ export function renderTasks() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / MANAJEMEN TUGAS (${escapeHtml(role.toUpperCase())})</div>
+        <div class="eyebrow">WORKSPACE / MANAJEMEN TUGAS</div>
         <h1>${role === ROLES.COPYWRITER ? 'Antrean Naskah Copywriter' : role === ROLES.EDITOR ? 'Antrean Siap Edit (Editor)' : 'Manajemen Tugas & Approval'}</h1>
-        <p>${escapeHtml(subtitle)}</p>
       </div>
       ${perms.canCreateContent ? `
         <button type="button" class="btn-primary" id="btn-task-new"><span>＋</span> Buat Konten / Tugas</button>
@@ -341,7 +324,7 @@ export function renderTasks() {
             aria-label="Cari tugas"
           />
         </div>
-        ${role !== ROLES.EDITOR ? filterSelect('tf-status', statusOptions, activeStatus, 'Status') : ''}
+        ${filterSelect('tf-status', statusOptions, activeStatus, 'Status')}
         ${filterSelect('tf-priority', PRIORITIES, taskState.filterPriority, 'Prioritas')}
         ${role === ROLES.KETUA_TIM ? filterSelect('tf-assignee', assigneesList, taskState.filterAssignee, 'Penanggungjawab') : ''}
         <span id="task-clear-wrap" style="align-self:flex-end;">
@@ -357,15 +340,6 @@ export function renderTasks() {
     <div class="panel" id="task-list-panel" style="margin-bottom:20px; padding: 0 0 8px;">
       ${renderTaskTable(filtered, role)}
     </div>
-
-    <div class="demo-banner">
-      <span class="demo-banner-icon">✳</span>
-      <div class="demo-banner-content">
-        <strong>Alur Tugas Lintas Peran — Simulasi Lokal</strong>
-        <p>Copywriter mengisi naskah → "Siap Edit" → tampil otomatis di Editor → tempel output URL → "Menunggu Review" → Approval Ketua Tim.</p>
-      </div>
-      <span class="demo-badge">SIMULASI</span>
-    </div>
   `;
 }
 
@@ -374,25 +348,6 @@ export function renderTasks() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function attachTaskRowEvents(renderApp, showToast, role) {
-  if (role === ROLES.KETUA_TIM) {
-    document.querySelectorAll('.status-select').forEach(sel => {
-      sel.addEventListener('change', () => {
-        const taskId = sel.dataset.taskId;
-        const item = taskItems.find(t => t.id === taskId);
-        if (!item) return;
-        const oldStatus = item.status;
-        if (!STATUS_TO_META[sel.value]) return;
-        updateContentByKetua({
-          id: taskId,
-          status: sel.value,
-          isOverdue: false,
-        });
-        showToast(`"${item.title}": ${oldStatus} → ${sel.value}`);
-        renderApp();
-      });
-    });
-  }
-
   document.querySelectorAll('.task-detail-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       openContentWorkflowModal(btn.dataset.taskId, renderApp, showToast);

@@ -10,6 +10,10 @@ import {
   isEditorQueueItem,
   isDesignQueueItem,
   isKetuaReviewItem,
+  getKetuaStageForItem,
+  getKetuaProgressSummary,
+  getSyncedPipelineStatus,
+  getMemberSimpleStatus,
   resetDemoWorkspace,
 } from '../data/mockData.js';
 import { openContentWorkflowModal } from './contentModal.js';
@@ -20,6 +24,13 @@ function getTodayLabel() {
   return now.toLocaleDateString('id-ID', {
     weekday: 'long',
     day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+function getCurrentMonthYearLabel() {
+  return new Date().toLocaleDateString('id-ID', {
     month: 'long',
     year: 'numeric',
   });
@@ -102,7 +113,8 @@ function getRoleDashboardConfig(role) {
     };
   }
 
-  // Ketua Tim (Super Admin)
+  // Ketua Tim (Super Admin) — Ringkasan Progres Lengkap (Total, Belum Dikerjakan, Proses per Tim, Menunggu ACC, Selesai)
+  const summary = getKetuaProgressSummary(taskItems);
   const attentionKetua = [
     ...ketuaReview,
     ...taskItems.filter(t => !isKetuaReviewItem(t) && !['Siap Tayang', 'Dipublikasikan'].includes(t.status)),
@@ -111,31 +123,29 @@ function getRoleDashboardConfig(role) {
   return {
     subtitle: 'Kendali penuh kalender konten, penugasan tim, approval hasil akhir, dan analitik produksi.',
     ctaHtml: `<button type="button" class="v7-cta-primary" id="btn-demo-new"><span>＋</span> Buat Konten / Ide</button>`,
+    ketuaSummary: summary,
     cards: [
-      { label: 'Total konten aktif', value: taskItems.length || statsOverview.planned.value, icon: '▤', note: '+3 konten minggu ini', tone: 'emerald' },
-      { label: 'Menunggu Review', value: ketuaReview.length, icon: '👁', note: 'Perlu approval segera', tone: 'amber' },
-      { label: 'Antrean Siap Edit', value: edQueue.length, icon: '🎬', note: 'Sedang diproses Editor', tone: 'emerald' },
-      { label: 'Siap / Tayang', value: readyOrDone.length || statsOverview.completed.value, icon: '✓', note: 'Lolos kurasi & publikasi', tone: 'emerald' },
+      { label: 'Total Konten / Tugas', value: summary.total, icon: '▤', note: 'Seluruh konten terdaftar', tone: 'emerald' },
+      { label: 'Belum Dikerjakan', value: summary.belumDikerjakan, icon: '🕒', note: 'Tahap ide / belum dimulai', tone: 'amber' },
+      { label: 'Menunggu ACC (Review)', value: summary.menungguAcc, icon: '👁', note: 'Perlu pengecekan Ketua', tone: 'amber' },
+      { label: 'Selesai (Siap / Tayang)', value: summary.selesai, icon: '✓', note: 'Siap Tayang & Dipublikasikan', tone: 'emerald' },
     ],
     attentionTitle: 'Perlu Perhatian & Review',
-    attentionSub: 'Prioritas approval "Menunggu Review" & tugas aktif',
+    attentionSub: 'Status otomatis sinkron dengan papan Alur Produksi',
     attentionRows: attentionKetua,
     rowActionLabel: 'Kelola',
   };
 }
 
 function buildStatusDonutData() {
-  const total = Math.max(taskItems.length, 1);
-  const countReview = taskItems.filter(t => ['Menunggu Review', 'Revisi Naskah'].includes(t.status)).length;
-  const countScript = taskItems.filter(t => ['Ide', 'Perlu Naskah'].includes(t.status)).length;
-  const countReady = taskItems.filter(t => ['Siap Tayang', 'Dipublikasikan'].includes(t.status)).length;
-  const countEdit = taskItems.filter(t => t.status === 'Siap Edit').length;
+  const summary = getKetuaProgressSummary(taskItems);
+  const total = Math.max(summary.total, 1);
 
   const segments = [
-    { label: 'Review & Revisi', count: countReview, color: '#F59E0B', pct: Math.round((countReview / total) * 100) },
-    { label: 'Ide & Naskah', count: countScript, color: '#FB7185', pct: Math.round((countScript / total) * 100) },
-    { label: 'Siap / Tayang', count: countReady, color: '#34D399', pct: Math.round((countReady / total) * 100) },
-    { label: 'Siap Edit', count: countEdit, color: '#38BDF8', pct: Math.round((countEdit / total) * 100) },
+    { label: 'Menunggu ACC', count: summary.menungguAcc, color: '#F59E0B', pct: Math.round((summary.menungguAcc / total) * 100) },
+    { label: 'Belum Dikerjakan', count: summary.belumDikerjakan, color: '#FB7185', pct: Math.round((summary.belumDikerjakan / total) * 100) },
+    { label: 'Selesai / Tayang', count: summary.selesai, color: '#34D399', pct: Math.round((summary.selesai / total) * 100) },
+    { label: 'Proses Tim', count: summary.prosesPerTim.total, color: '#38BDF8', pct: Math.round((summary.prosesPerTim.total / total) * 100) },
   ];
 
   const radius = 58;
@@ -283,7 +293,6 @@ export function renderDashboard() {
       <div class="v7-intro-strip v7-stagger v7-stagger-1">
         <div class="v7-intro-copy">
           <span class="v7-date-pill">${escapeHtml(todayLabel)}</span>
-          <p class="v7-intro-sub">${escapeHtml(cfg.subtitle)}</p>
         </div>
         <div class="v7-intro-actions">
           ${cfg.ctaHtml}
@@ -306,6 +315,25 @@ export function renderDashboard() {
         `).join('')}
       </section>
 
+      ${cfg.ketuaSummary ? `
+        <!-- 1b. Rincian Proses per Tim (Khusus Dashboard Ketua Tim) -->
+        <section class="v7-glass-card v7-stagger v7-stagger-5" aria-label="Rincian proses produksi per tim" style="padding:14px 18px;margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span style="font-size:16px;" aria-hidden="true">⚙</span>
+            <div>
+              <strong style="font-size:13px;color:var(--color-ink);display:block;">Proses per Tim (${cfg.ketuaSummary.prosesPerTim.total} Konten Aktif)</strong>
+              <span style="font-size:11px;color:var(--color-ink-muted);">Rincian konten yang sedang dikerjakan tiap divisi sesuai Alur Produksi</span>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="filter-summary-chip" style="border-color:rgba(239,68,68,0.4);"><i style="display:inline-block;width:8px;height:8px;border-radius:999px;background:#EF4444;margin-right:6px;"></i>Copywriter: <strong>${cfg.ketuaSummary.prosesPerTim.copywriter}</strong></span>
+            <span class="filter-summary-chip" style="border-color:rgba(245,158,11,0.4);"><i style="display:inline-block;width:8px;height:8px;border-radius:999px;background:#F59E0B;margin-right:6px;"></i>Talent: <strong>${cfg.ketuaSummary.prosesPerTim.talent}</strong></span>
+            <span class="filter-summary-chip" style="border-color:rgba(16,185,129,0.4);"><i style="display:inline-block;width:8px;height:8px;border-radius:999px;background:#10B981;margin-right:6px;"></i>Editor: <strong>${cfg.ketuaSummary.prosesPerTim.editor}</strong></span>
+            <span class="filter-summary-chip" style="border-color:rgba(59,130,246,0.4);"><i style="display:inline-block;width:8px;height:8px;border-radius:999px;background:#3B82F6;margin-right:6px;"></i>Desain Grafis: <strong>${cfg.ketuaSummary.prosesPerTim.desainGrafis}</strong></span>
+          </div>
+        </section>
+      ` : ''}
+
       <!-- 2. Middle 3-Column Bento Grid: Area/Bar Chart + Priority Review + Donut Chart -->
       <section class="v7-bento-middle" aria-label="Analitik dan prioritas produksi">
         <!-- Left Card: Warm Area/Bar Chart -->
@@ -315,8 +343,8 @@ export function renderDashboard() {
               <h2>Produksi Konten</h2>
               <p>Tren progres penyelesaian periode berjalan</p>
             </div>
-            <button type="button" class="v7-mini-pill" id="btn-chart-period" aria-label="Pilih periode laporan (simulasi)">
-              Oktober 2026 ⌄
+            <button type="button" class="v7-mini-pill" id="btn-chart-period" aria-label="Periode berjalan">
+              ${escapeHtml(getCurrentMonthYearLabel())} ⌄
             </button>
           </div>
 
@@ -368,7 +396,7 @@ export function renderDashboard() {
                     </div>
                   </div>
                   <div class="v7-priority-actions">
-                    <span class="v7-status-chip">${escapeHtml(task.status)}</span>
+                    <span class="v7-status-chip">${escapeHtml(role === ROLES.KETUA_TIM ? getSyncedPipelineStatus(task) : getMemberSimpleStatus(task, role).label)}</span>
                     <button
                       type="button"
                       class="v7-action-pill dash-wf-btn"
@@ -485,9 +513,7 @@ export function renderDashboard() {
           <div class="v7-panel-head">
             <div>
               <h2>Aktivitas Terbaru</h2>
-              <p>Pembaruan lintas peran di ruang kerja lokal</p>
             </div>
-            <span class="v7-sim-tag">Simulasi</span>
           </div>
 
           <div class="v7-activity-list">
@@ -503,23 +529,6 @@ export function renderDashboard() {
           </div>
         </article>
       </section>
-
-      <!-- Subtle Glass RBAC Simulation Footer -->
-      <div class="v7-glass-card v7-demo-footer v7-stagger v7-stagger-9">
-        <div class="v7-demo-info">
-          <span class="v7-demo-star" aria-hidden="true">✳</span>
-          <div>
-            <strong>Mode Pratinjau RBAC — state/localStorage Lokal</strong>
-            <p>Alur lintas peran (Ketua Tim → Copywriter → Editor → Approval) tersimpan lokal di browser tanpa backend nyata.</p>
-          </div>
-        </div>
-        <div class="v7-demo-actions">
-          <button type="button" class="v7-mini-pill" id="btn-reset-workspace-demo">
-            Reset Data Demo
-          </button>
-          <span class="v7-preview-pill">PRATINJAU</span>
-        </div>
-      </div>
     </div>
   `;
 }

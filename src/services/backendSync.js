@@ -31,6 +31,7 @@ import {
   ROLES,
   TEAM_ROLE_DEFS,
   getCurrentUser,
+  parseDmEmails,
   loginWithCredentials,
   activateInvitedAccount,
   logoutCurrentUser,
@@ -45,6 +46,7 @@ import {
 } from '../config/appConfig.js';
 
 let livePollTimerId = null;
+const knownServerDmRooms = new Set();
 
 export const apiSyncState = {
   mode: 'idle', // 'idle' | 'live' | 'offline'
@@ -134,30 +136,12 @@ export async function syncWorkspaceFromBackend() {
     };
 
     const roomPayload = roomRes.status === 'fulfilled' ? roomRes.value?.data : null;
-    const channelsList = Array.isArray(roomPayload?.channels) ? roomPayload.channels : [];
-    const groupsList = Array.isArray(roomPayload?.groups) ? roomPayload.groups : [];
-    const dmRoomsList = Array.isArray(roomPayload?.dm_contacts)
-      ? roomPayload.dm_contacts.filter(d => d.has_room)
-      : [];
-    const flatRooms = extractList(roomRes, 'rooms') || [];
-    const roomsList = flatRooms.length > 0
-      ? flatRooms
-      : [...channelsList, ...groupsList, ...dmRoomsList];
-
-    let allChatMessages = [];
-    if (roomsList.length > 0) {
-      const msgResults = await Promise.allSettled(
-        roomsList.slice(0, 12).map(r => chatApi.messages(r.room_id || r.id))
-      );
-      msgResults.forEach((mr) => {
-        if (mr.status === 'fulfilled' && mr.value?.data) {
-          const list = Array.isArray(mr.value.data)
-            ? mr.value.data
-            : (Array.isArray(mr.value.data.messages) ? mr.value.data.messages : []);
-          allChatMessages = allChatMessages.concat(list);
-        }
-      });
-    }
+    const {
+      roomsList,
+      dmContactsAll,
+      roomUnreadMap,
+      allChatMessages,
+    } = await fetchAllChatRoomsAndMessages(roomPayload);
 
     hydrateFromBackendPayload({
       options: optRes.status === 'fulfilled' ? optRes.value?.data : undefined,
@@ -166,6 +150,8 @@ export async function syncWorkspaceFromBackend() {
       notifications: extractList(ntfRes, 'notifications'),
       chatGroupsList: roomsList,
       chatMessagesList: allChatMessages.length > 0 ? allChatMessages : undefined,
+      dmContactsList: dmContactsAll,
+      roomUnreadMap,
       users: extractList(usrRes, 'users'),
       reports: repRes.status === 'fulfilled' ? repRes.value?.data : undefined,
     });
@@ -362,35 +348,12 @@ export function stopLivePolling() {
 }
 
 /**
- * Menjalankan sinkronisasi berkala otomatis (chat, notifikasi, alur produksi)
- * saat pengguna login menggunakan sesi JWT Backend API.
- * Otomatis berhenti saat tab tidak aktif untuk hemat bandwidth.
+ * Auto-polling global dinonaktifkan agar halaman tidak berkedip/reload sendiri.
+ * Sinkronisasi data dilakukan saat halaman dibuka, setelah mutasi, saat tombol Refresh diklik,
+ * atau secara diam-diam khusus pada modul Diskusi Tim.
  */
-export function startLivePolling(onUpdated) {
+export function startLivePolling() {
   stopLivePolling();
-  if (!getAuthToken()) return;
-
-  const intervalMs = getSyncPollIntervalMs();
-  livePollTimerId = setInterval(async () => {
-    if (!getAuthToken()) {
-      stopLivePolling();
-      return;
-    }
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-      return;
-    }
-    if (apiSyncState.loading) return;
-
-    const res = await syncWorkspaceFromBackend();
-    if (res?.ok && typeof onUpdated === 'function') {
-      // Hindari me-render ulang jika user sedang mengetik di dalam input/textarea/modal
-      const activeTag = typeof document !== 'undefined' ? document.activeElement?.tagName : '';
-      const hasOpenModal = typeof document !== 'undefined' && Boolean(document.querySelector('#modal-container')?.innerHTML?.trim());
-      if (!hasOpenModal && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA' && activeTag !== 'SELECT') {
-        onUpdated();
-      }
-    }
-  }, intervalMs);
 }
 
 /**
@@ -398,6 +361,7 @@ export function startLivePolling(onUpdated) {
  */
 export async function logoutFromBackend() {
   stopLivePolling();
+  knownServerDmRooms.clear();
   const hadToken = Boolean(getAuthToken());
   if (hadToken) {
     try {
@@ -554,15 +518,185 @@ export const syncNotificationRead = (notificationId) =>
 export const syncNotificationsReadAll = () =>
   runWriteThrough(() => notificationsApi.markAllRead(), 'Tandai semua notifikasi dibaca');
 
-export const syncChatSendMessage = (roomId, text) =>
-  runWriteThrough(() => chatApi.sendMessage(roomId, {
-    body_text: text,
-    message_text: text,
-  }), 'Kirim pesan');
+async function fetchAllChatRoomsAndMessages(roomPayload) {
+  const channelsList = Array.isArray(roomPayload?.channels) ? roomPayload.channels : [];
+  const groupsList = Array.isArray(roomPayload?.groups) ? roomPayload.groups : [];
+  const dmContactsAll = Array.isArray(roomPayload?.dm_contacts) ? roomPayload.dm_contacts : [];
+  const dmRoomsActive = dmContactsAll.filter(d => Boolean(d.has_room));
 
-export const syncChatCreateGroup = ({ name, memberEmails }) =>
-  runWriteThrough(() => chatApi.createGroup({ group_name: name, member_emails: memberEmails }), 'Buat grup chat');
+  const flatRooms = Array.isArray(roomPayload)
+    ? roomPayload
+    : (Array.isArray(roomPayload?.rooms) ? roomPayload.rooms : []);
 
-export const syncChatMarkRead = (roomId) =>
-  runWriteThrough(() => chatApi.markRead(roomId), 'Tandai chat dibaca');
+  const roomsList = flatRooms.length > 0
+    ? flatRooms
+    : [...channelsList, ...groupsList, ...dmRoomsActive];
+
+  const roomUnreadMap = {};
+  roomsList.forEach(r => {
+    const rid = r.room_id || r.id;
+    if (!rid) return;
+    if (r.room_kind === 'dm' || String(rid).startsWith('dm::')) {
+      knownServerDmRooms.add(rid);
+    }
+    if (r.unread_count !== undefined && r.unread_count !== null) {
+      roomUnreadMap[rid] = Number(r.unread_count) || 0;
+    }
+  });
+
+  let allChatMessages = [];
+  if (roomsList.length > 0) {
+    const msgResults = await Promise.allSettled(
+      roomsList.map(r => chatApi.messages(r.room_id || r.id))
+    );
+    msgResults.forEach((mr) => {
+      if (mr.status === 'fulfilled' && mr.value?.data) {
+        const list = Array.isArray(mr.value.data)
+          ? mr.value.data
+          : (Array.isArray(mr.value.data.messages) ? mr.value.data.messages : []);
+        allChatMessages = allChatMessages.concat(list);
+      }
+    });
+  }
+
+  return {
+    roomsList,
+    dmContactsAll,
+    roomUnreadMap,
+    allChatMessages,
+  };
+}
+
+/**
+ * Sinkronisasi cepat khusus modul Chat (rooms, daftar kontak DM, dan seluruh pesan aktif)
+ * tanpa memuat ulang konten/aset/laporan — cocok untuk auto-polling 3–4 detik di tab Diskusi Tim.
+ */
+export async function syncChatFromBackend() {
+  if (!getAuthToken()) {
+    return { ok: false, skipped: true, reason: 'no_token' };
+  }
+  try {
+    const roomRes = await chatApi.rooms();
+    const roomPayload = roomRes?.data || null;
+    const {
+      roomsList,
+      dmContactsAll,
+      roomUnreadMap,
+      allChatMessages,
+    } = await fetchAllChatRoomsAndMessages(roomPayload);
+
+    hydrateFromBackendPayload({
+      chatGroupsList: roomsList,
+      chatMessagesList: allChatMessages.length > 0 ? allChatMessages : undefined,
+      dmContactsList: dmContactsAll,
+      roomUnreadMap,
+    });
+    markLiveSuccess();
+    return {
+      ok: true,
+      synced: true,
+      roomsCount: roomsList.length,
+      messagesCount: allChatMessages.length,
+    };
+  } catch (err) {
+    if (err?.isNetworkError) {
+      markOffline(err.message);
+      return { ok: false, synced: false, isNetworkError: true, error: err.message };
+    }
+    return { ok: false, synced: false, error: err?.message || 'Gagal memuat pesan chat dari server.' };
+  }
+}
+
+/**
+ * Pastikan room DM sudah terdaftar di tabel `chat_rooms` & `chat_room_members` (untuk pengirim & penerima)
+ * melalui `POST /api/v1/chat/dm` dengan `{ partner_email }`.
+ */
+export async function ensureDmRoomOnBackend(roomId) {
+  if (!getAuthToken()) return { ok: true, synced: false, roomId };
+  const dmPair = parseDmEmails(roomId);
+  if (!dmPair) return { ok: true, synced: true, roomId };
+
+  const myEmail = String(getCurrentUser()?.email || '').trim().toLowerCase();
+  const partnerEmail = dmPair.find(e => e !== myEmail) || dmPair[0];
+  if (!partnerEmail) return { ok: false, synced: false, error: 'Email penerima DM tidak valid.' };
+
+  const res = await runWriteThrough(
+    () => chatApi.openDm({ partner_email: partnerEmail }),
+    'Buka ruang pesan pribadi'
+  );
+  if (res.ok && res.synced) {
+    const serverRoomId = res.data?.room?.room_id || res.data?.room_id || roomId;
+    knownServerDmRooms.add(serverRoomId);
+    knownServerDmRooms.add(roomId);
+    return { ok: true, synced: true, roomId: serverRoomId, data: res.data };
+  }
+  return { ...res, roomId };
+}
+
+export const syncChatSendMessage = async (roomId, text) => {
+  if (!getAuthToken()) {
+    return { ok: true, synced: false, reason: 'local_mode' };
+  }
+
+  let targetRoomId = roomId;
+  const isDm = Boolean(parseDmEmails(roomId));
+
+  // Jika DM belum pernah dibuat di database, panggil POST /api/v1/chat/dm dulu agar kedua anggota masuk chat_room_members!
+  if (isDm && !knownServerDmRooms.has(roomId)) {
+    const openRes = await ensureDmRoomOnBackend(roomId);
+    if (!openRes.ok) return openRes;
+    targetRoomId = openRes.roomId || roomId;
+  }
+
+  const firstTry = await runWriteThrough(
+    () => chatApi.sendMessage(targetRoomId, {
+      body_text: text,
+      message_text: text,
+    }),
+    'Kirim pesan'
+  );
+
+  // Jika terjadi 404 (room DM belum terbuat di server), buat via POST /chat/dm lalu kirim ulang otomatis
+  if (!firstTry.ok && !firstTry.isNetworkError && isDm) {
+    knownServerDmRooms.delete(roomId);
+    const openRetry = await ensureDmRoomOnBackend(roomId);
+    if (!openRetry.ok) return openRetry;
+    return runWriteThrough(
+      () => chatApi.sendMessage(openRetry.roomId || roomId, {
+        body_text: text,
+        message_text: text,
+      }),
+      'Kirim pesan'
+    );
+  }
+
+  return firstTry;
+};
+
+export const syncChatCreateGroup = async ({ name, description = '', memberEmails = [], groupRecord = null }) => {
+  const apiRes = await runWriteThrough(
+    () => chatApi.createGroup({
+      room_name: name,
+      group_name: name,
+      description,
+      member_emails: memberEmails,
+    }),
+    'Buat grup chat'
+  );
+  const serverRoomId = apiRes?.data?.room?.room_id || apiRes?.data?.room_id || apiRes?.data?.id;
+  if (apiRes.ok && apiRes.synced && serverRoomId && groupRecord && typeof groupRecord === 'object') {
+    groupRecord.id = serverRoomId;
+    saveWorkspaceState();
+  }
+  return apiRes;
+};
+
+export const syncChatMarkRead = async (roomId) => {
+  if (!getAuthToken()) return { ok: true, synced: false };
+  // Jangan panggil POST /read pada room DM yang belum dibuat di backend (menghindari 404)
+  if (parseDmEmails(roomId) && !knownServerDmRooms.has(roomId)) {
+    return { ok: true, synced: false, skipped: true };
+  }
+  return runWriteThrough(() => chatApi.markRead(roomId), 'Tandai chat dibaca');
+};
 

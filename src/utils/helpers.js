@@ -53,4 +53,43 @@ export function normalizePlatformClass(platform) {
   return '';
 }
 
+function escapeCsvCell(value) {
+  const str = String(value ?? '');
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Helper reusable Ekspor CSV (UTF-8 + BOM \uFEFF agar rapi di Microsoft Excel).
+ * Mengembalikan { ok, count, csv } sehingga mudah diuji baik di browser maupun Node.
+ */
+export function exportToCSV(filename, headers = [], rows = []) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { ok: false, count: 0, error: 'Tidak ada data untuk diekspor pada periode ini.' };
+  }
+
+  const lines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map(row => (Array.isArray(row) ? row : []).map(escapeCsvCell).join(',')),
+  ];
+  const csvContent = `\uFEFF${lines.join('\r\n')}`;
+
+  if (typeof document !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename.endsWith('.csv') ? filename : `${filename}.csv`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return { ok: true, count: rows.length, csv: csvContent, filename };
+}
+
 
