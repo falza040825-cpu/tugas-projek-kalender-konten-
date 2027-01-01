@@ -22,7 +22,6 @@ import {
   computeMemberPerformance,
 } from '../data/mockData.js';
 import { escapeHtml, normalizePlatformClass } from '../utils/helpers.js';
-import { exportExecutiveReportPDF } from '../utils/pdfReport.js';
 import {
   syncInviteUser,
   syncUpdateUser,
@@ -340,30 +339,35 @@ function openMemberReportModal(targetUser, showToast, initialMonth = '') {
       monthKey = String(e.target.value || '').trim();
       renderModalContent();
     });
-    document.querySelector('#btn-mr-export-pdf')?.addEventListener('click', () => {
+    document.querySelector('#btn-mr-export-pdf')?.addEventListener('click', async () => {
       const ketua = getCurrentUser();
-      const res = exportExecutiveReportPDF({
-        title: `Laporan Kinerja Anggota — ${targetUser.name}`,
-        subtitle: `Evaluasi Produktivitas & Ketepatan Waktu (${targetUser.role})`,
-        periodLabel,
-        compiledBy: `Ketua Tim Kreatif — ${ketua?.name || 'Helza'}`,
-        filename: `laporan-anggota-${targetUser.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${monthKey || 'semua'}.pdf`,
-        kpis: [
-          { label: 'Ditugaskan', value: perf.totalAssigned },
-          { label: 'Total Selesai', value: perf.totalDone },
-          { label: 'Tepat Waktu', value: `${perf.ontimeCount} (${perf.ontimePct}%)` },
-          { label: 'Terlambat', value: `${perf.lateCount} (${perf.latePct}%)` },
-          { label: 'Ketepatan Waktu', value: `${perf.ontimeRate}%` },
-        ],
-        columns: ['Judul Konten', 'Platform', 'Kategori', 'Tgl Tayang', 'Status', 'Evaluasi'],
-        rows: perf.items.length > 0
-          ? perf.items.map(it => [it.title, it.platform, it.category, it.pubDate, it.workflowStatus, it.evalStatus])
-          : [['Belum ada data evaluasi', '-', '-', '-', '-', '0%']],
-      });
-      if (res.ok) {
-        showToast(`Laporan PDF ${targetUser.name} berhasil diunduh (${res.filename})`);
-      } else {
-        showToast(res.error || 'Gagal membuat laporan PDF.');
+      try {
+        const { exportExecutiveReportPDF } = await import('../utils/pdfReport.js');
+        const res = exportExecutiveReportPDF({
+          title: `Laporan Kinerja Anggota — ${targetUser.name}`,
+          subtitle: `Evaluasi Produktivitas & Ketepatan Waktu (${targetUser.role})`,
+          periodLabel,
+          compiledBy: `Ketua Tim Kreatif — ${ketua?.name || 'Helza'}`,
+          filename: `laporan-anggota-${targetUser.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${monthKey || 'semua'}.pdf`,
+          kpis: [
+            { label: 'Ditugaskan', value: perf.totalAssigned },
+            { label: 'Total Selesai', value: perf.totalDone },
+            { label: 'Tepat Waktu', value: `${perf.ontimeCount} (${perf.ontimePct}%)` },
+            { label: 'Terlambat', value: `${perf.lateCount} (${perf.latePct}%)` },
+            { label: 'Ketepatan Waktu', value: `${perf.ontimeRate}%` },
+          ],
+          columns: ['Judul Konten', 'Platform', 'Kategori', 'Tgl Tayang', 'Status', 'Evaluasi'],
+          rows: perf.items.length > 0
+            ? perf.items.map(it => [it.title, it.platform, it.category, it.pubDate, it.workflowStatus, it.evalStatus])
+            : [['Belum ada data evaluasi', '-', '-', '-', '-', '0%']],
+        });
+        if (res.ok) {
+          showToast(`Laporan PDF ${targetUser.name} berhasil diunduh (${res.filename})`);
+        } else {
+          showToast(res.error || 'Gagal membuat laporan PDF.');
+        }
+      } catch (err) {
+        showToast(`Gagal menyiapkan modul PDF: ${err?.message || 'Error'}`);
       }
     });
   };

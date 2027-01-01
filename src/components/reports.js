@@ -24,7 +24,11 @@ import {
   normalizePlatformClass,
   exportToCSV,
 } from '../utils/helpers.js';
-import { exportExecutiveReportPDF } from '../utils/pdfReport.js';
+
+async function loadPdfExporter() {
+  const mod = await import('../utils/pdfReport.js');
+  return mod.exportExecutiveReportPDF;
+}
 
 let reportState = {
   selectedMonth: '',
@@ -512,12 +516,17 @@ export function attachReportsEvents(renderApp, showToast) {
     }
   };
 
-  const runPdfExport = (opts) => {
-    const res = exportExecutiveReportPDF(opts);
-    if (!res.ok) {
-      showToast(res.error || 'Belum ada data untuk diekspor ke PDF.');
-    } else {
-      showToast(`Laporan PDF resmi berhasil diunduh (${res.filename})`);
+  const runPdfExport = async (opts) => {
+    try {
+      const exportExecutiveReportPDF = await loadPdfExporter();
+      const res = exportExecutiveReportPDF(opts);
+      if (!res.ok) {
+        showToast(res.error || 'Belum ada data untuk diekspor ke PDF.');
+      } else {
+        showToast(`Laporan PDF resmi berhasil diunduh (${res.filename})`);
+      }
+    } catch (err) {
+      showToast(`Gagal menyiapkan modul PDF: ${err?.message || 'Error'}`);
     }
   };
 
@@ -900,31 +909,36 @@ export function attachMemberSelfReportEvents(renderApp, showToast) {
     renderApp();
   });
 
-  document.querySelector('#btn-self-pdf')?.addEventListener('click', () => {
+  document.querySelector('#btn-self-pdf')?.addEventListener('click', async () => {
     const user = getCurrentUser();
     if (!user) return;
     const perf = computeMemberPerformance(user, contentItems, reportState.selfMonth);
     const periodLabel = formatMonthKeyLabel(reportState.selfMonth);
-    const res = exportExecutiveReportPDF({
-      title: `Laporan Kinerja Pribadi — ${user.name}`,
-      subtitle: `Evaluasi Ketepatan Waktu & Daftar Konten (${user.role})`,
-      periodLabel,
-      compiledBy: `${user.role} — ${user.name}`,
-      filename: `laporan-kinerja-${user.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${reportState.selfMonth || 'semua'}.pdf`,
-      kpis: [
-        { label: 'Ditugaskan', value: perf.totalAssigned },
-        { label: 'Total Selesai', value: perf.totalDone },
-        { label: 'Tepat Waktu', value: `${perf.ontimeCount} (${perf.ontimePct}%)` },
-        { label: 'Terlambat', value: `${perf.lateCount} (${perf.latePct}%)` },
-        { label: 'Ketepatan Waktu', value: `${perf.ontimeRate}%` },
-      ],
-      columns: ['Judul Konten', 'Platform', 'Kategori', 'Tgl Tayang', 'Status', 'Evaluasi'],
-      rows: perf.items.map(it => [it.title, it.platform, it.category, it.pubDate, it.workflowStatus, it.evalStatus]),
-    });
-    if (!res.ok) {
-      showToast(res.error || 'Belum ada data evaluasi untuk diekspor ke PDF.');
-    } else {
-      showToast(`Laporan PDF kinerja Anda berhasil diunduh (${res.filename})`);
+    try {
+      const exportExecutiveReportPDF = await loadPdfExporter();
+      const res = exportExecutiveReportPDF({
+        title: `Laporan Kinerja Pribadi — ${user.name}`,
+        subtitle: `Evaluasi Ketepatan Waktu & Daftar Konten (${user.role})`,
+        periodLabel,
+        compiledBy: `${user.role} — ${user.name}`,
+        filename: `laporan-kinerja-${user.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${reportState.selfMonth || 'semua'}.pdf`,
+        kpis: [
+          { label: 'Ditugaskan', value: perf.totalAssigned },
+          { label: 'Total Selesai', value: perf.totalDone },
+          { label: 'Tepat Waktu', value: `${perf.ontimeCount} (${perf.ontimePct}%)` },
+          { label: 'Terlambat', value: `${perf.lateCount} (${perf.latePct}%)` },
+          { label: 'Ketepatan Waktu', value: `${perf.ontimeRate}%` },
+        ],
+        columns: ['Judul Konten', 'Platform', 'Kategori', 'Tgl Tayang', 'Status', 'Evaluasi'],
+        rows: perf.items.map(it => [it.title, it.platform, it.category, it.pubDate, it.workflowStatus, it.evalStatus]),
+      });
+      if (!res.ok) {
+        showToast(res.error || 'Belum ada data evaluasi untuk diekspor ke PDF.');
+      } else {
+        showToast(`Laporan PDF kinerja Anda berhasil diunduh (${res.filename})`);
+      }
+    } catch (err) {
+      showToast(`Gagal menyiapkan modul PDF: ${err?.message || 'Error'}`);
     }
   });
 }
