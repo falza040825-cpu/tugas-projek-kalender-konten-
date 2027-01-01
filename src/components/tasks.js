@@ -260,9 +260,15 @@ function renderTaskStats(role, baseItems) {
         <span class="pip-stat-label">Belum Dikerjakan</span>
       </div>
       <div class="pip-stat-divider"></div>
-      <div class="pip-stat-item">
+      <div class="pip-stat-item pip-stat-div-card">
         <span class="pip-stat-val" style="color:#60A5FA;">${summary.prosesPerTim.total}</span>
-        <span class="pip-stat-label">Proses per Tim (CW:${summary.prosesPerTim.copywriter} · TL:${summary.prosesPerTim.talent} · ED:${summary.prosesPerTim.editor} · DG:${summary.prosesPerTim.desainGrafis})</span>
+        <span class="pip-stat-label">Proses per Tim</span>
+        <div class="div-badge-row">
+          <span class="div-pill div-pill-cw">CW: ${summary.prosesPerTim.copywriter}</span>
+          <span class="div-pill div-pill-tl">TL: ${summary.prosesPerTim.talent}</span>
+          <span class="div-pill div-pill-ed">ED: ${summary.prosesPerTim.editor}</span>
+          <span class="div-pill div-pill-dg">DG: ${summary.prosesPerTim.desainGrafis}</span>
+        </div>
       </div>
       <div class="pip-stat-divider"></div>
       <div class="pip-stat-item">

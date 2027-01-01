@@ -7,6 +7,10 @@
 
 import {
   chatChannels,
+  chatMessages,
+  notificationsData,
+  saveWorkspaceState,
+  parseDmEmails,
   getVisibleChatGroups,
   createChatGroup,
   getAllChatContacts,
@@ -31,6 +35,7 @@ import {
   connectCallSocket,
   disconnectCallSocket,
   setIncomingCallHandler,
+  setMissedCallHandler,
   startOutgoingCall,
   acceptIncomingCall,
   rejectIncomingCall,
@@ -38,6 +43,8 @@ import {
   toggleCallCamera,
   endActiveCall,
 } from '../services/callSignaling.js';
+
+const shownMissedAlertIds = new Set();
 
 const CHAT_POLL_INTERVAL_MS = 3500;
 let chatPollTimerId = null;
@@ -103,17 +110,183 @@ export function resetChatUiState() {
   stopChatLivePolling();
   stopActiveMeetingSession();
   disconnectCallSocket();
+  shownMissedAlertIds.clear();
   if (typeof document !== 'undefined') {
     document.querySelector('#sf-incoming-call-popup')?.remove();
+    document.querySelector('#sf-missed-call-toast')?.remove();
   }
   chatUiState.activeChannelId = 'umum-tim';
   chatUiState.floatingOpen = false;
   chatUiState.floatingTab = 'channel';
 }
 
+function isCallLogText(text) {
+  const t = String(text || '').trim();
+  return /^(📞|📹)\s*(Panggilan|Video call)/i.test(t);
+}
+
+function recordCallLogMessage({ roomId, mode = 'voice', status = 'completed', durationText = '00:00', callerName = '', rejectedBy = '' }) {
+  if (!roomId) return null;
+  const user = getCurrentUser();
+  const isVideo = mode === 'video';
+  let logText = '';
+
+  if (status === 'completed') {
+    logText = isVideo
+      ? `📹 Video call selesai • Durasi ${durationText}`
+      : `📞 Panggilan suara selesai • Durasi ${durationText}`;
+  } else if (status === 'rejected') {
+    logText = `${isVideo ? '📹' : '📞'} Panggilan ditolak oleh ${rejectedBy || 'Penerima'}`;
+  } else {
+    const fromLabel = callerName || user?.name || 'Anggota Tim';
+    logText = isVideo
+      ? `📹 Video call tak terjawab dari ${fromLabel}`
+      : `📞 Panggilan suara tak terjawab dari ${fromLabel}`;
+  }
+
+  const saved = sendChatMessage({ channelId: roomId, text: logText });
+  syncChatSendMessage(roomId, logText).catch(() => {});
+
+  // Perbarui feed jika ruang chat sedang terbuka
+  const pageFeed = typeof document !== 'undefined' ? document.querySelector('#chat-page-messages') : null;
+  if (pageFeed && chatUiState.activeChannelId === roomId) {
+    pageFeed.innerHTML = renderMessageListMarkup(roomId, false);
+    scrollFeedToBottom(pageFeed);
+  }
+  const floatFeed = typeof document !== 'undefined' ? document.querySelector('#floating-chat-messages') : null;
+  if (floatFeed && chatUiState.floatingOpen && chatUiState.activeChannelId === roomId) {
+    floatFeed.innerHTML = renderMessageListMarkup(roomId, true);
+    scrollFeedToBottom(floatFeed);
+  }
+  syncChatUnreadBadges();
+  return saved;
+}
+
+function pushMissedCallNotification({ callerName, mode = 'voice', roomId = '' }) {
+  const stamp = Date.now();
+  const isVideo = mode === 'video';
+  const title = isVideo
+    ? `Video call tak terjawab dari ${callerName}`
+    : `Panggilan suara tak terjawab dari ${callerName}`;
+  if (notificationsData.some(n => !n.read && n.title === title)) return;
+
+  notificationsData.unshift({
+    id: `ntf-missed-${stamp}`,
+    type: 'deadline',
+    icon: isVideo ? '📹' : '📞',
+    title,
+    body: `Buka Diskusi Tim (${roomId || 'Pesan Pribadi'}) untuk membalas atau menelepon balik ${callerName}.`,
+    time: 'Baru saja',
+    read: false,
+    route: 'Diskusi Tim',
+    targetRole: getCurrentUser()?.role || 'all',
+  });
+  saveWorkspaceState();
+}
+
+function showMissedCallCallbackToast({ count = 1, mode = 'voice', callerName = 'Anggota Tim', callerEmail = '', callerId = '', roomId = '', showToast }) {
+  if (typeof document === 'undefined') return;
+  document.querySelector('#sf-missed-call-toast')?.remove();
+
+  const isVideo = mode === 'video';
+  const toast = document.createElement('div');
+  toast.id = 'sf-missed-call-toast';
+  toast.setAttribute('role', 'status');
+  toast.style.cssText = 'position:fixed;bottom:84px;right:22px;z-index:1150;width:min(360px,calc(100vw - 24px));background:rgba(20,16,14,0.96);border:1px solid rgba(248,113,113,0.55);border-radius:14px;padding:14px 16px;box-shadow:0 18px 44px rgba(0,0,0,0.62);backdrop-filter:blur(18px);color:#F8FAFC;display:flex;flex-direction:column;gap:10px;';
+
+  toast.innerHTML = `
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span style="font-size:20px;" aria-hidden="true">${isVideo ? '📹' : '📞'}</span>
+        <div>
+          <strong style="font-size:12.5px;color:#FCA5A5;display:block;">Panggilan Tak Terjawab</strong>
+          <span style="font-size:12px;color:rgba(248,250,252,0.88);">
+            Anda memiliki ${count} ${isVideo ? 'video call' : 'panggilan suara'} tak terjawab dari <strong>${escapeHtml(callerName)}</strong>
+          </span>
+        </div>
+      </div>
+      <button type="button" id="btn-missed-toast-close" aria-label="Tutup" style="background:transparent;border:none;color:rgba(255,255,255,0.6);cursor:pointer;font-size:15px;">✕</button>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button type="button" id="btn-missed-open-chat" class="btn-secondary" style="padding:6px 10px;font-size:11px;height:auto;">Lihat Chat</button>
+      <button type="button" id="btn-missed-callback" class="btn-primary" style="padding:6px 12px;font-size:11px;height:auto;">📞 Panggil Balik</button>
+    </div>
+  `;
+
+  document.body.appendChild(toast);
+
+  toast.querySelector('#btn-missed-toast-close')?.addEventListener('click', () => toast.remove());
+  toast.querySelector('#btn-missed-open-chat')?.addEventListener('click', () => {
+    toast.remove();
+    if (roomId) chatUiState.activeChannelId = roomId;
+    document.dispatchEvent(new CustomEvent('ymq:navigate', { detail: { route: 'Diskusi Tim' } }));
+  });
+  toast.querySelector('#btn-missed-callback')?.addEventListener('click', () => {
+    toast.remove();
+    const contacts = getAllChatContacts();
+    const matched = contacts.find(c =>
+      (callerEmail && c.email === callerEmail.toLowerCase()) ||
+      (callerId && c.id === callerId)
+    ) || { id: callerId, name: callerName, email: callerEmail, role: 'Anggota Tim', avatarClass: 'av-lav' };
+    const dmId = roomId || (callerEmail && getCurrentUser()?.email ? getDmChannelId(getCurrentUser().email, callerEmail) : '');
+    openMeetingRoomOverlay({
+      roomMeta: {
+        id: dmId,
+        kind: 'dm',
+        name: matched.name,
+        partner: matched,
+        participants: [matched],
+      },
+      mode: isVideo ? 'video' : 'voice',
+      showToast,
+    });
+  });
+}
+
+export function checkAndAlertMissedCalls(showToast) {
+  const user = getCurrentUser();
+  if (!user?.email) return;
+  const myEmail = String(user.email).trim().toLowerCase();
+
+  const unreadMissed = chatMessages.filter(m => {
+    if (!isCallLogText(m.text) || !/tak terjawab/i.test(m.text)) return false;
+    const senderEmail = String(m.senderEmail || '').trim().toLowerCase();
+    if (!senderEmail || senderEmail === myEmail) return false;
+    const dmPair = parseDmEmails(m.channelId);
+    if (dmPair && !dmPair.includes(myEmail)) return false;
+    const readers = Array.isArray(m.readByEmails) ? m.readByEmails.map(e => e.toLowerCase()) : [];
+    return !readers.includes(myEmail) && !shownMissedAlertIds.has(m.id);
+  });
+
+  if (unreadMissed.length === 0) return;
+  unreadMissed.forEach(m => shownMissedAlertIds.add(m.id));
+
+  const latest = unreadMissed[unreadMissed.length - 1];
+  const isVideo = /video call/i.test(latest.text);
+  pushMissedCallNotification({
+    callerName: latest.senderName || 'Anggota Tim',
+    mode: isVideo ? 'video' : 'voice',
+    roomId: latest.channelId,
+  });
+
+  // Tampilkan toast + tombol Panggil Balik jika user di luar halaman Diskusi Tim atau baru login
+  const onChatPage = typeof document !== 'undefined' && Boolean(document.querySelector('#chat-page-messages'));
+  if (!onChatPage) {
+    showMissedCallCallbackToast({
+      count: unreadMissed.length,
+      mode: isVideo ? 'video' : 'voice',
+      callerName: latest.senderName || 'Anggota Tim',
+      callerEmail: latest.senderEmail || '',
+      callerId: latest.senderId || '',
+      roomId: latest.channelId,
+      showToast,
+    });
+  }
+}
+
 /**
- * Inisialisasi koneksi Socket.IO & listener pop-up "Panggilan Masuk" (Terima / Tolak)
- * saat user sudah login.
+ * Inisialisasi koneksi Socket.IO, listener "Panggilan Masuk" (Terima / Tolak),
+ * dan deteksi panggilan tak terjawab saat user sudah login.
  */
 export function initGlobalCallListener(showToast) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -124,6 +297,24 @@ export function initGlobalCallListener(showToast) {
   setIncomingCallHandler((incomingData) => {
     openIncomingCallPopup(incomingData, showToast);
   });
+  setMissedCallHandler((payload) => {
+    document.querySelector('#sf-incoming-call-popup')?.remove();
+    const caller = payload?.fromUser || {};
+    const callerName = caller.name || 'Anggota Tim';
+    const mode = payload?.mode === 'video' ? 'video' : 'voice';
+    pushMissedCallNotification({ callerName, mode, roomId: payload?.roomId || '' });
+    showMissedCallCallbackToast({
+      count: 1,
+      mode,
+      callerName,
+      callerEmail: caller.email || '',
+      callerId: caller.id || '',
+      roomId: payload?.roomId || '',
+      showToast,
+    });
+  });
+
+  checkAndAlertMissedCalls(showToast);
 }
 
 function openIncomingCallPopup(incomingData, showToast) {
@@ -168,7 +359,8 @@ function openIncomingCallPopup(incomingData, showToast) {
   document.body.appendChild(popup);
 
   popup.querySelector('#btn-incoming-reject')?.addEventListener('click', () => {
-    rejectIncomingCall(incomingData, 'Panggilan ditolak oleh penerima.');
+    const me = getCurrentUser();
+    rejectIncomingCall(incomingData, `Panggilan ditolak oleh ${me?.name || 'Penerima'}.`, me?.name || 'Penerima');
     popup.remove();
     if (typeof showToast === 'function') showToast(`Panggilan dari ${callerName} ditolak.`);
   });
@@ -477,8 +669,37 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', incomingData =
       showBanner(msg);
       syncLocalVideoUi();
     },
-    onEnded: (reason) => {
+    onEnded: (reason, meta = {}) => {
+      const durationText = formatCallDuration(session.seconds);
+      const wasAnswered = Boolean(meta.wasAnswered || session.seconds > 0);
+      const callRoomId = roomMeta?.id || '';
       stopActiveMeetingSession();
+
+      // Hanya penelepon (outgoing) yang menulis log sistem agar tidak duplikat 2 pesan di MySQL
+      if (!incomingData && callRoomId) {
+        if (meta.status === 'rejected') {
+          recordCallLogMessage({
+            roomId: callRoomId,
+            mode: session.mode,
+            status: 'rejected',
+            rejectedBy: meta.rejectedBy || targetPeer?.name || 'Penerima',
+          });
+        } else if (wasAnswered) {
+          recordCallLogMessage({
+            roomId: callRoomId,
+            mode: session.mode,
+            status: 'completed',
+            durationText,
+          });
+        } else {
+          recordCallLogMessage({
+            roomId: callRoomId,
+            mode: session.mode,
+            status: 'missed',
+            callerName: user?.name || 'Anggota Tim',
+          });
+        }
+      }
       if (typeof showToast === 'function') showToast(reason || 'Panggilan berakhir.');
     },
   };
@@ -556,9 +777,29 @@ async function openMeetingRoomOverlay({ roomMeta, mode = 'video', incomingData =
   btnHangup?.addEventListener('click', () => {
     const durationText = formatCallDuration(session.seconds);
     const roomLabel = session.roomName;
+    const callRoomId = roomMeta?.id || '';
+    const wasAnswered = Boolean(session.seconds > 0 || incomingData);
     stopActiveMeetingSession();
+
+    if (callRoomId) {
+      if (wasAnswered) {
+        recordCallLogMessage({
+          roomId: callRoomId,
+          mode: session.mode,
+          status: 'completed',
+          durationText,
+        });
+      } else if (!incomingData) {
+        recordCallLogMessage({
+          roomId: callRoomId,
+          mode: session.mode,
+          status: 'missed',
+          callerName: user?.name || 'Anggota Tim',
+        });
+      }
+    }
     if (typeof showToast === 'function') {
-      showToast(`Panggilan di ${roomLabel} ditutup (${durationText}).`);
+      showToast(`Panggilan di ${roomLabel} diakhiri (${durationText}).`);
     }
   });
 }
@@ -690,6 +931,25 @@ function renderMessageListMarkup(channelId, compact = false) {
 
   return messages.map(msg => {
     const isOwn = String(msg.senderEmail || '').trim().toLowerCase() === activeEmail;
+
+    // Render pesan log panggilan (Selesai / Tak Terjawab / Ditolak) sebagai system pill rapi
+    if (isCallLogText(msg.text)) {
+      const isMissed = /tak terjawab/i.test(msg.text);
+      const isRejected = /ditolak/i.test(msg.text);
+      const pillTone = isMissed ? 'is-missed' : isRejected ? 'is-rejected' : 'is-completed';
+      const displayText = isMissed && isOwn
+        ? `${/^📹/.test(msg.text) ? '📹' : '📞'} Panggilan tidak terjawab`
+        : msg.text;
+      return `
+        <div class="chat-call-log-row" data-msg-id="${escapeHtml(msg.id)}">
+          <div class="chat-call-log-pill ${pillTone}">
+            <span>${escapeHtml(displayText)}</span>
+            <time class="chat-call-log-time">${escapeHtml(msg.timestamp || '')}</time>
+          </div>
+        </div>
+      `;
+    }
+
     const roleCls = getRoleBadgeClass(msg.senderRole);
     const avCls = msg.senderAvatarClass || 'av-sand';
 

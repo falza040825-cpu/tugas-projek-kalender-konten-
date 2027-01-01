@@ -34,7 +34,12 @@ import { renderTasks, attachTaskEvents } from './components/tasks.js';
 import { renderUsers, attachUsersEvents } from './components/users.js';
 import { renderAssets, attachAssetsEvents } from './components/assets.js';
 import { renderNotifications, attachNotificationsEvents } from './components/notifications.js';
-import { renderReports, attachReportsEvents } from './components/reports.js';
+import {
+  renderReports,
+  attachReportsEvents,
+  renderMemberSelfReport,
+  attachMemberSelfReportEvents,
+} from './components/reports.js';
 import {
   renderChatPage,
   attachChatPageEvents,
@@ -166,6 +171,8 @@ function renderApp() {
     contentHtml = renderChatPage();
   } else if (state.currentRoute === 'Laporan') {
     contentHtml = renderReports();
+  } else if (state.currentRoute === 'Laporan Saya') {
+    contentHtml = renderMemberSelfReport();
   } else {
     contentHtml = renderPlaceholder(state.currentRoute);
   }
@@ -216,6 +223,8 @@ function renderApp() {
     attachChatPageEvents(renderApp, showToast);
   } else if (state.currentRoute === 'Laporan') {
     attachReportsEvents(renderApp, showToast);
+  } else if (state.currentRoute === 'Laporan Saya') {
+    attachMemberSelfReportEvents(renderApp, showToast);
   }
 
   attachFloatingChatEvents(navigateTo, showToast);

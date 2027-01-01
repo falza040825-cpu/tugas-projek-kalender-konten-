@@ -11,11 +11,24 @@ import { getApiBaseUrl, getAuthToken } from './apiClient.js';
 const ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
 ];
+const CALL_RING_TIMEOUT_MS = 30000;
 
 let socket = null;
 let connectedUserId = '';
 let incomingCallCallback = null;
+let missedCallCallback = null;
 let activeCallCtx = null;
+
+export function setMissedCallHandler(handler) {
+  missedCallCallback = typeof handler === 'function' ? handler : null;
+}
+
+function clearRingTimeout(ctx) {
+  if (ctx?.ringTimerId) {
+    clearTimeout(ctx.ringTimerId);
+    ctx.ringTimerId = null;
+  }
+}
 
 export function getSignalingServerUrl() {
   const apiUrl = getApiBaseUrl();
@@ -89,6 +102,8 @@ export function connectCallSocket(user) {
 
   socket.on('call:answer', async (payload) => {
     if (!activeCallCtx || !activeCallCtx.pc || !payload?.answer) return;
+    clearRingTimeout(activeCallCtx);
+    activeCallCtx.wasAnswered = true;
     try {
       await activeCallCtx.pc.setRemoteDescription(new RTCSessionDescription(payload.answer));
       activeCallCtx.onStateChange?.('connected', 'Tersambung');
@@ -116,23 +131,38 @@ export function connectCallSocket(user) {
     if (!activeCallCtx) return;
     const reason = payload?.reason || 'Panggilan ditolak oleh penerima.';
     const onEnded = activeCallCtx.onEnded;
+    const meta = {
+      status: 'rejected',
+      wasAnswered: false,
+      rejectedBy: payload?.rejectedBy || activeCallCtx.peerName || 'Penerima',
+    };
     cleanupActivePeer(false);
-    onEnded?.(reason);
+    onEnded?.(reason, meta);
   });
 
   socket.on('call:user-offline', (payload) => {
     if (!activeCallCtx) return;
     const reason = payload?.message || 'Pengguna sedang offline atau tidak membuka aplikasi.';
     const onEnded = activeCallCtx.onEnded;
+    const meta = { status: 'missed', wasAnswered: false, offline: true };
     cleanupActivePeer(false);
-    onEnded?.(reason);
+    onEnded?.(reason, meta);
   });
 
-  socket.on('call:end', () => {
+  socket.on('call:end', (payload) => {
+    if (payload?.reason === 'missed' && !activeCallCtx) {
+      missedCallCallback?.(payload);
+      return;
+    }
     if (!activeCallCtx) return;
     const onEnded = activeCallCtx.onEnded;
+    const meta = {
+      status: activeCallCtx.wasAnswered ? 'completed' : 'missed',
+      wasAnswered: Boolean(activeCallCtx.wasAnswered),
+      remoteEnded: true,
+    };
     cleanupActivePeer(false);
-    onEnded?.('Panggilan diakhiri oleh lawan bicara.');
+    onEnded?.('Panggilan diakhiri oleh lawan bicara.', meta);
   });
 
   return socket;
@@ -253,6 +283,7 @@ export async function startOutgoingCall({
   const ctx = {
     mode,
     peerUserId: targetUserId || '',
+    peerName: targetName || 'Anggota Tim',
     roomId,
     localStream,
     remoteStream: null,
@@ -260,6 +291,8 @@ export async function startOutgoingCall({
     pendingCandidates: [],
     micEnabled: true,
     camEnabled: mode === 'video',
+    wasAnswered: false,
+    ringTimerId: null,
     onStateChange,
     onLocalStream,
     onRemoteStream,
@@ -287,21 +320,40 @@ export async function startOutgoingCall({
     await ctx.pc.setLocalDescription(offer);
 
     onStateChange?.('calling', `Memanggil ${targetName}...`);
+    const callerMeta = {
+      id: callerUser.id,
+      name: callerUser.name,
+      email: callerUser.email,
+      role: callerUser.role,
+      avatar: callerUser.avatar,
+      avatarClass: callerUser.avatarClass,
+    };
     socket.emit('call:offer', {
       toUserId: targetUserId,
       toEmail: targetEmail,
       roomId,
       mode,
       offer,
-      fromUser: {
-        id: callerUser.id,
-        name: callerUser.name,
-        email: callerUser.email,
-        role: callerUser.role,
-        avatar: callerUser.avatar,
-        avatarClass: callerUser.avatarClass,
-      },
+      fromUser: callerMeta,
     });
+
+    // Timeout 30 detik jika tidak ada jawaban -> akhiri panggilan & catat missed call
+    ctx.ringTimerId = setTimeout(() => {
+      if (activeCallCtx !== ctx || ctx.wasAnswered) return;
+      if (socket && ctx.peerUserId) {
+        socket.emit('call:end', {
+          toUserId: ctx.peerUserId,
+          roomId: ctx.roomId,
+          reason: 'missed',
+          mode: ctx.mode,
+          fromUser: callerMeta,
+        });
+      }
+      const endedCb = ctx.onEnded;
+      cleanupActivePeer(false);
+      endedCb?.('Tidak ada jawaban', { status: 'missed', wasAnswered: false, timedOut: true });
+    }, CALL_RING_TIMEOUT_MS);
+
     return { ok: true };
   } catch (err) {
     const msg = `Gagal memulai panggilan WebRTC: ${err?.message || 'Error'}`;
@@ -336,6 +388,7 @@ export async function acceptIncomingCall({
   const ctx = {
     mode,
     peerUserId: fromUserId,
+    peerName: incomingData?.fromUser?.name || 'Penelepon',
     roomId: incomingData?.roomId || '',
     localStream,
     remoteStream: null,
@@ -343,6 +396,8 @@ export async function acceptIncomingCall({
     pendingCandidates: [],
     micEnabled: true,
     camEnabled: mode === 'video',
+    wasAnswered: true,
+    ringTimerId: null,
     onStateChange,
     onLocalStream,
     onRemoteStream,
@@ -379,13 +434,14 @@ export async function acceptIncomingCall({
   }
 }
 
-export function rejectIncomingCall(incomingData, reason = 'Panggilan ditolak.') {
+export function rejectIncomingCall(incomingData, reason = 'Panggilan ditolak.', rejectedBy = '') {
   const fromUserId = incomingData?.fromUser?.id || incomingData?.fromUserId || '';
   if (socket && fromUserId) {
     socket.emit('call:reject', {
       toUserId: fromUserId,
       roomId: incomingData?.roomId || '',
       reason,
+      rejectedBy,
     });
   }
 }
@@ -432,12 +488,14 @@ export async function toggleCallCamera() {
 function cleanupActivePeer(emitEnd = true) {
   if (!activeCallCtx) return;
   const ctx = activeCallCtx;
+  clearRingTimeout(ctx);
   activeCallCtx = null;
 
   if (emitEnd && socket && ctx.peerUserId) {
     socket.emit('call:end', {
       toUserId: ctx.peerUserId,
       roomId: ctx.roomId || '',
+      reason: ctx.wasAnswered ? 'completed' : 'missed',
     });
   }
 

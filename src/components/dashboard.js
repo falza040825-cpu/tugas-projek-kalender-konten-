@@ -14,6 +14,7 @@ import {
   getKetuaProgressSummary,
   getSyncedPipelineStatus,
   getMemberSimpleStatus,
+  computeMemberPerformance,
   resetDemoWorkspace,
 } from '../data/mockData.js';
 import { openContentWorkflowModal } from './contentModal.js';
@@ -318,21 +319,44 @@ export function renderDashboard() {
       ${cfg.ketuaSummary ? `
         <!-- 1b. Rincian Proses per Tim (Khusus Dashboard Ketua Tim) -->
         <section class="v7-glass-card v7-stagger v7-stagger-5" aria-label="Rincian proses produksi per tim" style="padding:14px 18px;margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:10px;">
-            <span style="font-size:16px;" aria-hidden="true">⚙</span>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <span style="font-size:24px;font-weight:800;color:#60A5FA;line-height:1;">${cfg.ketuaSummary.prosesPerTim.total}</span>
             <div>
-              <strong style="font-size:13px;color:var(--color-ink);display:block;">Proses per Tim (${cfg.ketuaSummary.prosesPerTim.total} Konten Aktif)</strong>
-              <span style="font-size:11px;color:var(--color-ink-muted);">Rincian konten yang sedang dikerjakan tiap divisi sesuai Alur Produksi</span>
+              <strong style="font-size:13px;color:var(--color-ink);display:block;">Proses per Tim</strong>
+              <span style="font-size:11px;color:var(--color-ink-muted);">Sedang dikerjakan tiap divisi</span>
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <span class="filter-summary-chip" style="border-color:rgba(239,68,68,0.4);"><i style="display:inline-block;width:8px;height:8px;border-radius:999px;background:#EF4444;margin-right:6px;"></i>Copywriter: <strong>${cfg.ketuaSummary.prosesPerTim.copywriter}</strong></span>
-            <span class="filter-summary-chip" style="border-color:rgba(245,158,11,0.4);"><i style="display:inline-block;width:8px;height:8px;border-radius:999px;background:#F59E0B;margin-right:6px;"></i>Talent: <strong>${cfg.ketuaSummary.prosesPerTim.talent}</strong></span>
-            <span class="filter-summary-chip" style="border-color:rgba(16,185,129,0.4);"><i style="display:inline-block;width:8px;height:8px;border-radius:999px;background:#10B981;margin-right:6px;"></i>Editor: <strong>${cfg.ketuaSummary.prosesPerTim.editor}</strong></span>
-            <span class="filter-summary-chip" style="border-color:rgba(59,130,246,0.4);"><i style="display:inline-block;width:8px;height:8px;border-radius:999px;background:#3B82F6;margin-right:6px;"></i>Desain Grafis: <strong>${cfg.ketuaSummary.prosesPerTim.desainGrafis}</strong></span>
+          <div class="div-badge-row">
+            <span class="div-pill div-pill-cw">CW: ${cfg.ketuaSummary.prosesPerTim.copywriter}</span>
+            <span class="div-pill div-pill-tl">TL: ${cfg.ketuaSummary.prosesPerTim.talent}</span>
+            <span class="div-pill div-pill-ed">ED: ${cfg.ketuaSummary.prosesPerTim.editor}</span>
+            <span class="div-pill div-pill-dg">DG: ${cfg.ketuaSummary.prosesPerTim.desainGrafis}</span>
           </div>
         </section>
-      ` : ''}
+      ` : (() => {
+        const selfPerf = computeMemberPerformance(user, taskItems);
+        const barBg = selfPerf.rateTone === 'green' ? '#10B981' : selfPerf.rateTone === 'amber' ? '#F59E0B' : selfPerf.rateTone === 'red' ? '#EF4444' : 'rgba(255,255,255,0.22)';
+        const textCol = selfPerf.rateTone === 'green' ? '#6EE7B7' : selfPerf.rateTone === 'amber' ? '#FDE68A' : selfPerf.rateTone === 'red' ? '#FCA5A5' : 'rgba(255,255,255,0.72)';
+        return `
+          <section class="v7-glass-card v7-stagger v7-stagger-5" aria-label="Ringkasan performa pribadi" style="padding:14px 18px;margin-bottom:18px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+            <div style="flex:1;min-width:220px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;">
+                <strong style="font-size:13px;color:var(--color-ink);">Performa Saya (${escapeHtml(user?.name || role)})</strong>
+                <strong style="font-size:14px;color:${textCol};">${selfPerf.ontimeRate}% Ketepatan Waktu</strong>
+              </div>
+              <div style="width:100%;height:8px;border-radius:999px;background:rgba(255,255,255,0.09);overflow:hidden;">
+                <div style="width:${selfPerf.ontimeRate}%;height:100%;background:${barBg};border-radius:999px;"></div>
+              </div>
+              <div style="font-size:11px;color:var(--color-ink-muted);margin-top:5px;">
+                ${selfPerf.hasEvaluatedData
+                  ? `Selesai: ${selfPerf.totalDone} · Tepat Waktu: ${selfPerf.ontimeCount} (${selfPerf.ontimePct}%) · Terlambat: ${selfPerf.lateCount} (${selfPerf.latePct}%)`
+                  : 'Belum ada data evaluasi untuk tugas selesai Anda.'}
+              </div>
+            </div>
+            <button type="button" class="v7-mini-pill" data-route="Laporan Saya">Lihat Laporan Saya →</button>
+          </section>
+        `;
+      })()}
 
       <!-- 2. Middle 3-Column Bento Grid: Area/Bar Chart + Priority Review + Donut Chart -->
       <section class="v7-bento-middle" aria-label="Analitik dan prioritas produksi">

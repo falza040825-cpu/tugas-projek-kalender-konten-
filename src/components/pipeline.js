@@ -16,6 +16,7 @@ import {
   getCurrentUser,
   getRoleKeyForRole,
   getKetuaStageForItem,
+  getKetuaProgressSummary,
   getPreviousStageInfo,
   getMemberColumnForItem,
   isPublishedArchived,
@@ -349,10 +350,9 @@ function renderMemberBoard(items, role) {
 
 function renderPipelineStats(items, role) {
   if (role === ROLES.KETUA_TIM) {
-    const belumDiprosesCount = items.filter(i => getKetuaStageForItem(i) === 'ide').length;
-    const sedangDiprosesCount = items.filter(i =>
-      ['copywriter', 'talent', 'editor', 'desainGrafis'].includes(getKetuaStageForItem(i))
-    ).length;
+    const summary = getKetuaProgressSummary(items);
+    const belumDiprosesCount = summary.belumDikerjakan;
+    const sedangDiprosesCount = summary.prosesPerTim.total;
     const urgentCount = items.filter(i => i.submissionUrgency === 'Penting').length;
     const waitingReviewCount = items.filter(i => Boolean(i.pendingChairmanReviewRole) || getKetuaStageForItem(i) === 'review').length;
     const readyCount = items.filter(i => getKetuaStageForItem(i) === 'siap').length;
@@ -364,9 +364,15 @@ function renderPipelineStats(items, role) {
           <span class="pip-stat-val" style="color:rgba(255,255,255,0.78);">${belumDiprosesCount}</span>
           <span class="pip-stat-label">Belum Diproses</span>
         </div>
-        <div class="pip-stat-item">
+        <div class="pip-stat-item pip-stat-div-card">
           <span class="pip-stat-val" style="color:#60A5FA;">${sedangDiprosesCount}</span>
-          <span class="pip-stat-label">Sedang Diproses</span>
+          <span class="pip-stat-label">Sedang Proses</span>
+          <div class="div-badge-row">
+            <span class="div-pill div-pill-cw">CW: ${summary.prosesPerTim.copywriter}</span>
+            <span class="div-pill div-pill-tl">TL: ${summary.prosesPerTim.talent}</span>
+            <span class="div-pill div-pill-ed">ED: ${summary.prosesPerTim.editor}</span>
+            <span class="div-pill div-pill-dg">DG: ${summary.prosesPerTim.desainGrafis}</span>
+          </div>
         </div>
         <div class="pip-stat-item">
           <span class="pip-stat-val" style="color:#FDA4AF;">${urgentCount}</span>

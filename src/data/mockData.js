@@ -141,6 +141,7 @@ export const ROLE_PERMISSIONS = {
       'Aset & file',
       'Notifikasi',
       'Diskusi Tim',
+      'Laporan Saya',
       'Dokumen SOT',
     ],
     canCreateContent: false,
@@ -161,6 +162,7 @@ export const ROLE_PERMISSIONS = {
       'Aset & file',
       'Notifikasi',
       'Diskusi Tim',
+      'Laporan Saya',
       'Dokumen SOT',
     ],
     canCreateContent: false,
@@ -181,6 +183,7 @@ export const ROLE_PERMISSIONS = {
       'Aset & file',
       'Notifikasi',
       'Diskusi Tim',
+      'Laporan Saya',
       'Dokumen SOT',
     ],
     canCreateContent: false,
@@ -201,6 +204,7 @@ export const ROLE_PERMISSIONS = {
       'Aset & file',
       'Notifikasi',
       'Diskusi Tim',
+      'Laporan Saya',
       'Dokumen SOT',
     ],
     canCreateContent: false,
@@ -416,6 +420,105 @@ export function getKetuaProgressSummary(items = contentItems) {
     prosesPerTim,
     menungguAcc,
     selesai,
+  };
+}
+
+export function computeMemberPerformance(userObj, items = contentItems, monthKey = '') {
+  const list = Array.isArray(items) ? items : [];
+  const filtered = monthKey
+    ? list.filter(i => String(i.pubDate || i.deadline || '').startsWith(monthKey))
+    : list;
+
+  const uName = String(userObj?.name || '').trim();
+  const uNameLower = uName.toLowerCase();
+  const uRole = String(userObj?.role || '').trim();
+  const roleKey = getRoleKeyForRole(uRole);
+
+  const personalItems = [];
+  let totalDone = 0;
+  let ontimeCount = 0;
+  let lateCount = 0;
+
+  filtered.forEach(item => {
+    const stage = getKetuaStageForItem(item);
+    const isCompletedGlobal = stage === 'siap' || stage === 'published';
+
+    let isAssigned = false;
+    let isDoneForMe = false;
+
+    if (uRole === ROLES.KETUA_TIM) {
+      const isOwner = String(item.owner || '').trim().toLowerCase() === uNameLower;
+      const isTalentSlot = item.assignedTeam?.talent?.enabled &&
+        String(item.assignedTeam?.talent?.assignee || '').trim().toLowerCase() === uNameLower;
+      if (isOwner || isTalentSlot) {
+        isAssigned = true;
+        isDoneForMe = isCompletedGlobal;
+      }
+    } else {
+      const matchedSlots = TEAM_ROLE_DEFS.filter(d => {
+        const sl = item.assignedTeam?.[d.key];
+        return sl?.enabled && String(sl.assignee || '').trim().toLowerCase() === uNameLower;
+      });
+      const legacyMatch =
+        (roleKey === 'copywriter' && String(item.assigneeCopywriter || '').trim().toLowerCase() === uNameLower) ||
+        (roleKey === 'editor' && String(item.assigneeEditor || '').trim().toLowerCase() === uNameLower);
+
+      if (matchedSlots.length > 0) {
+        isAssigned = true;
+        isDoneForMe = matchedSlots.every(d => Boolean(item.assignedTeam?.[d.key]?.done)) || isCompletedGlobal;
+      } else if (legacyMatch) {
+        isAssigned = true;
+        isDoneForMe = isCompletedGlobal;
+      }
+    }
+
+    if (!isAssigned) return;
+
+    let evalStatus = 'Dalam Proses';
+    if (isDoneForMe) {
+      totalDone += 1;
+      if (item.isOverdue) {
+        lateCount += 1;
+        evalStatus = 'Terlambat';
+      } else {
+        ontimeCount += 1;
+        evalStatus = 'Tepat Waktu';
+      }
+    } else if (item.isOverdue) {
+      lateCount += 1;
+      evalStatus = 'Terlambat';
+    }
+
+    personalItems.push({
+      id: item.id,
+      title: item.title,
+      platform: item.platform,
+      category: item.category,
+      pubDate: item.pubDate || item.deadline || '-',
+      workflowStatus: getSyncedPipelineStatus(item),
+      evalStatus,
+    });
+  });
+
+  const evaluatedTotal = ontimeCount + lateCount;
+  const hasEvaluatedData = totalDone > 0 || lateCount > 0;
+  const ontimePct = evaluatedTotal > 0 ? Math.round((ontimeCount / evaluatedTotal) * 100) : 0;
+  const latePct = evaluatedTotal > 0 ? Math.round((lateCount / evaluatedTotal) * 100) : 0;
+  const ontimeRate = ontimePct;
+  const rateTone = !hasEvaluatedData ? 'muted' : (ontimeRate >= 85 ? 'green' : ontimeRate >= 60 ? 'amber' : 'red');
+
+  return {
+    user: userObj,
+    totalAssigned: personalItems.length,
+    totalDone,
+    ontimeCount,
+    ontimePct,
+    lateCount,
+    latePct,
+    ontimeRate,
+    hasEvaluatedData,
+    rateTone,
+    items: personalItems,
   };
 }
 
@@ -3800,6 +3903,7 @@ export const navigationItems = [
   { id: 'Notifikasi',      label: 'Notifikasi',      icon: '♧', category: 'main', badge: '4', phase: 3 },
   { id: 'Diskusi Tim',     label: 'Diskusi Tim',     icon: '💬', category: 'main', phase: 5 },
   { id: 'Laporan',         label: 'Laporan',         icon: '▥', category: 'main', phase: 3 },
+  { id: 'Laporan Saya',    label: 'Laporan Saya',    icon: '▥', category: 'main', phase: 3 },
   { id: 'Manajemen Tim',   label: 'Manajemen Tim',   icon: '♙', category: 'main', phase: 5 },
   { id: 'Dokumen SOT',     label: 'Dokumen SOT',     icon: '✳', category: 'sot',  phase: 1 },
 ];

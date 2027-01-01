@@ -8,6 +8,7 @@ import {
   ROLES,
   MEMBER_STATUSES,
   usersData,
+  contentItems,
   rolesMatrix,
   availableRoles,
   getAllAvailableRoles,
@@ -18,8 +19,10 @@ import {
   inviteTeamMember,
   updateMemberRoleAndStatus,
   removeTeamMember,
+  computeMemberPerformance,
 } from '../data/mockData.js';
-import { escapeHtml } from '../utils/helpers.js';
+import { escapeHtml, normalizePlatformClass } from '../utils/helpers.js';
+import { exportExecutiveReportPDF } from '../utils/pdfReport.js';
 import {
   syncInviteUser,
   syncUpdateUser,
@@ -132,17 +135,37 @@ function renderInviteMemberPanel() {
   `;
 }
 
+function renderPerfInlineBadge(perf) {
+  if (!perf.hasEvaluatedData) {
+    return `<div style="font-size:11px;color:var(--color-ink-muted);">0% · Belum ada data evaluasi</div>`;
+  }
+  const color = perf.rateTone === 'green' ? '#6EE7B7' : perf.rateTone === 'amber' ? '#FDE68A' : '#FCA5A5';
+  const bg = perf.rateTone === 'green'
+    ? 'rgba(16,185,129,0.16)'
+    : perf.rateTone === 'amber'
+      ? 'rgba(245,158,11,0.16)'
+      : 'rgba(239,68,68,0.18)';
+  return `
+    <div style="display:flex;flex-direction:column;gap:3px;">
+      <span style="display:inline-flex;align-items:center;gap:5px;width:fit-content;padding:2px 8px;border-radius:999px;background:${bg};color:${color};font-size:11px;font-weight:700;">
+        ${perf.ontimeRate}% Tepat Waktu
+      </span>
+      <span style="font-size:10.5px;color:var(--color-ink-muted);">Tepat: ${perf.ontimeCount} · Telat: ${perf.lateCount}</span>
+    </div>
+  `;
+}
+
 function renderUsersTable(currentUser) {
   const currentEmail = (currentUser?.email || '').toLowerCase();
 
   return `
     <div class="table-scroll-wrap">
       <div class="users-table">
-        <div class="users-table-head">
+        <div class="users-table-head" style="grid-template-columns:1.5fr 1.3fr 1fr 1.2fr 0.85fr 1.55fr;">
           <span>ANGGOTA</span>
           <span>EMAIL TERDAFTAR</span>
           <span>TUGAS / ROLE</span>
-          <span>BERGABUNG</span>
+          <span>PERFORMA</span>
           <span>STATUS</span>
           <span>AKSI</span>
         </div>
@@ -152,9 +175,10 @@ function renderUsersTable(currentUser) {
           const displayName = isPending && (!u.name || u.isPendingName)
             ? 'Belum Aktivasi Akun'
             : u.name;
+          const perf = computeMemberPerformance(u, contentItems);
 
           return `
-            <div class="users-table-row" data-member-email="${escapeHtml(u.email)}">
+            <div class="users-table-row" data-member-email="${escapeHtml(u.email)}" style="grid-template-columns:1.5fr 1.3fr 1fr 1.2fr 0.85fr 1.55fr;">
               <div class="user-cell user-col-name">
                 <div class="activity-avatar ${u.avatarClass || 'av-sand'}">${escapeHtml(u.initials)}</div>
                 <div style="min-width:0;">
@@ -167,11 +191,21 @@ function renderUsersTable(currentUser) {
               <div class="user-col-role">
                 <span class="role-pill ${ROLE_COLORS[u.role] || ''}">${escapeHtml(u.role)}</span>
               </div>
-              <div class="cl-muted user-col-joined">${escapeHtml(u.joined)}</div>
+              <div class="user-col-perf">
+                ${renderPerfInlineBadge(perf)}
+              </div>
               <div class="user-col-status">
                 <span class="status-pill ${getStatusPillClass(u.status)}">${escapeHtml(u.status)}</span>
               </div>
               <div class="user-col-action team-row-actions">
+                <button
+                  type="button"
+                  class="btn-secondary user-report-btn"
+                  data-report-uid="${escapeHtml(u.id)}"
+                  aria-label="Lihat laporan performa ${escapeHtml(u.name || u.email)}"
+                >
+                  Lihat Laporan
+                </button>
                 <button
                   type="button"
                   class="btn-secondary user-edit-btn"
@@ -196,6 +230,145 @@ function renderUsersTable(currentUser) {
       </div>
     </div>
   `;
+}
+
+function openMemberReportModal(targetUser, showToast, initialMonth = '') {
+  const modalContainer = document.querySelector('#modal-container');
+  if (!modalContainer || !targetUser) return;
+  let monthKey = initialMonth;
+
+  const renderModalContent = () => {
+    const perf = computeMemberPerformance(targetUser, contentItems, monthKey);
+    const barColor = perf.rateTone === 'green' ? '#10B981' : perf.rateTone === 'amber' ? '#F59E0B' : perf.rateTone === 'red' ? '#EF4444' : 'rgba(255,255,255,0.22)';
+    const textColor = perf.rateTone === 'green' ? '#6EE7B7' : perf.rateTone === 'amber' ? '#FDE68A' : perf.rateTone === 'red' ? '#FCA5A5' : 'rgba(255,255,255,0.68)';
+    const periodLabel = monthKey
+      ? new Date(Number(monthKey.slice(0, 4)), Number(monthKey.slice(5, 7)) - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
+      : 'Semua Bulan';
+
+    modalContainer.innerHTML = `
+      <div class="modal-backdrop" id="member-report-backdrop" role="dialog" aria-modal="true" aria-labelledby="member-report-title">
+        <div class="panel modal-card" style="width:min(740px,100%);max-height:88vh;overflow-y:auto;">
+          <button type="button" class="modal-close-btn" id="close-member-report" aria-label="Tutup laporan anggota">✕</button>
+          <span class="eyebrow">LAPORAN KINERJA ANGGOTA TIM</span>
+          <h2 id="member-report-title" style="font-size:20px;margin:6px 0 4px;">${escapeHtml(targetUser.name)} · ${escapeHtml(targetUser.role)}</h2>
+          <p style="font-size:12px;color:var(--color-ink-secondary);margin-bottom:14px;"><code>${escapeHtml(targetUser.email)}</code> · Periode: <strong>${escapeHtml(periodLabel)}</strong></p>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" id="btn-mr-all" class="filter-pill ${!monthKey ? 'active' : ''}">Semua Bulan</button>
+              <label for="mr-month-picker" class="filter-pill ${monthKey ? 'active' : ''}" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                <span>Pilih Bulan:</span>
+                <input type="month" id="mr-month-picker" value="${escapeHtml(monthKey)}" style="background:transparent;border:none;color:inherit;font:inherit;font-size:12px;outline:none;" />
+              </label>
+            </div>
+            <button type="button" class="btn-primary" id="btn-mr-export-pdf" style="padding:7px 14px;font-size:12px;">📄 Ekspor PDF</button>
+          </div>
+
+          <div class="pip-stats" style="margin-bottom:14px;">
+            <div class="pip-stat-item">
+              <span class="pip-stat-val">${perf.totalDone}</span>
+              <span class="pip-stat-label">Total Selesai</span>
+            </div>
+            <div class="pip-stat-divider"></div>
+            <div class="pip-stat-item">
+              <span class="pip-stat-val" style="color:#6EE7B7;">${perf.ontimeCount}</span>
+              <span class="pip-stat-label">Tepat Waktu (${perf.ontimePct}%)</span>
+            </div>
+            <div class="pip-stat-divider"></div>
+            <div class="pip-stat-item">
+              <span class="pip-stat-val" style="color:#FCA5A5;">${perf.lateCount}</span>
+              <span class="pip-stat-label">Terlambat (${perf.latePct}%)</span>
+            </div>
+            <div class="pip-stat-divider"></div>
+            <div class="pip-stat-item">
+              <span class="pip-stat-val" style="color:${textColor};">${perf.ontimeRate}%</span>
+              <span class="pip-stat-label">Ketepatan Waktu</span>
+            </div>
+          </div>
+
+          <div style="margin-bottom:16px;">
+            <div style="width:100%;height:10px;border-radius:999px;background:rgba(255,255,255,0.09);overflow:hidden;">
+              <div style="width:${perf.ontimeRate}%;height:100%;background:${barColor};border-radius:999px;"></div>
+            </div>
+            ${!perf.hasEvaluatedData ? `<div style="font-size:11.5px;color:var(--color-ink-muted);margin-top:6px;">Belum ada data evaluasi untuk periode ini.</div>` : ''}
+          </div>
+
+          ${perf.items.length === 0 ? `
+            <div class="cal-empty-state" style="padding:22px;">Belum ada data evaluasi konten untuk ${escapeHtml(targetUser.name)} pada periode ini.</div>
+          ` : `
+            <div class="table-scroll-wrap">
+              <div class="content-list-table">
+                <div class="content-list-head" style="grid-template-columns:2fr 0.9fr 1fr 1fr;">
+                  <span>JUDUL KONTEN</span>
+                  <span>PLATFORM</span>
+                  <span>TGL TAYANG</span>
+                  <span>EVALUASI</span>
+                </div>
+                ${perf.items.map(it => {
+                  const cls = it.evalStatus === 'Tepat Waktu' ? 'st-personal-done' : it.evalStatus === 'Terlambat' ? 'st-personal-revision' : 'st-personal-progress';
+                  return `
+                    <div class="content-list-row" style="grid-template-columns:2fr 0.9fr 1fr 1fr;">
+                      <div class="content-list-title"><strong>${escapeHtml(it.title)}</strong></div>
+                      <div><span class="platform-chip ${normalizePlatformClass(it.platform)}">${escapeHtml(it.platform)}</span></div>
+                      <div class="cl-muted">${escapeHtml(it.pubDate)}</div>
+                      <div><span class="status-pill ${cls}">${escapeHtml(it.evalStatus)}</span></div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          `}
+
+          <div class="modal-footer" style="margin-top:16px;">
+            <button type="button" class="btn-secondary" id="btn-mr-close">Tutup</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const close = () => { modalContainer.innerHTML = ''; };
+    document.querySelector('#close-member-report')?.addEventListener('click', close);
+    document.querySelector('#btn-mr-close')?.addEventListener('click', close);
+    document.querySelector('#member-report-backdrop')?.addEventListener('click', (e) => {
+      if (e.target.id === 'member-report-backdrop') close();
+    });
+    document.querySelector('#btn-mr-all')?.addEventListener('click', () => {
+      monthKey = '';
+      renderModalContent();
+    });
+    document.querySelector('#mr-month-picker')?.addEventListener('change', (e) => {
+      monthKey = String(e.target.value || '').trim();
+      renderModalContent();
+    });
+    document.querySelector('#btn-mr-export-pdf')?.addEventListener('click', () => {
+      const ketua = getCurrentUser();
+      const res = exportExecutiveReportPDF({
+        title: `Laporan Kinerja Anggota — ${targetUser.name}`,
+        subtitle: `Evaluasi Produktivitas & Ketepatan Waktu (${targetUser.role})`,
+        periodLabel,
+        compiledBy: `Ketua Tim Kreatif — ${ketua?.name || 'Helza'}`,
+        filename: `laporan-anggota-${targetUser.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${monthKey || 'semua'}.pdf`,
+        kpis: [
+          { label: 'Ditugaskan', value: perf.totalAssigned },
+          { label: 'Total Selesai', value: perf.totalDone },
+          { label: 'Tepat Waktu', value: `${perf.ontimeCount} (${perf.ontimePct}%)` },
+          { label: 'Terlambat', value: `${perf.lateCount} (${perf.latePct}%)` },
+          { label: 'Ketepatan Waktu', value: `${perf.ontimeRate}%` },
+        ],
+        columns: ['Judul Konten', 'Platform', 'Kategori', 'Tgl Tayang', 'Status', 'Evaluasi'],
+        rows: perf.items.length > 0
+          ? perf.items.map(it => [it.title, it.platform, it.category, it.pubDate, it.workflowStatus, it.evalStatus])
+          : [['Belum ada data evaluasi', '-', '-', '-', '-', '0%']],
+      });
+      if (res.ok) {
+        showToast(`Laporan PDF ${targetUser.name} berhasil diunduh (${res.filename})`);
+      } else {
+        showToast(res.error || 'Gagal membuat laporan PDF.');
+      }
+    });
+  };
+
+  renderModalContent();
 }
 
 function renderRolesMatrix(currentRole) {
@@ -560,6 +733,15 @@ export function attachUsersEvents(renderApp, showToast) {
       showToast(`Berhasil mendaftarkan "${res.user.email}" sebagai ${res.user.role} (Menunggu Aktivasi)${apiRes.synced ? ' · Tersimpan di server' : ''}.`);
     }
     renderApp();
+  });
+
+  document.querySelectorAll('.user-report-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const uid = btn.dataset.reportUid;
+      const user = usersData.find(u => u.id === uid);
+      if (!user) return;
+      openMemberReportModal(user, showToast);
+    });
   });
 
   document.querySelectorAll('.user-edit-btn').forEach(btn => {

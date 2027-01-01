@@ -55,15 +55,15 @@ export function normalizePlatformClass(platform) {
 
 function escapeCsvCell(value) {
   const str = String(value ?? '');
-  if (/[",\r\n]/.test(str)) {
+  if (/[;"\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
 }
 
 /**
- * Helper reusable Ekspor CSV (UTF-8 + BOM \uFEFF agar rapi di Microsoft Excel).
- * Mengembalikan { ok, count, csv } sehingga mudah diuji baik di browser maupun Node.
+ * Helper reusable Ekspor CSV (UTF-8 + BOM \uFEFF + `sep=;` + delimiter titik koma `;`)
+ * agar langsung terbagi rapi ke kolom A, B, C saat dibuka di Microsoft Excel (Mac maupun Windows).
  */
 export function exportToCSV(filename, headers = [], rows = []) {
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -71,8 +71,9 @@ export function exportToCSV(filename, headers = [], rows = []) {
   }
 
   const lines = [
-    headers.map(escapeCsvCell).join(','),
-    ...rows.map(row => (Array.isArray(row) ? row : []).map(escapeCsvCell).join(',')),
+    'sep=;',
+    headers.map(escapeCsvCell).join(';'),
+    ...rows.map(row => (Array.isArray(row) ? row : []).map(escapeCsvCell).join(';')),
   ];
   const csvContent = `\uFEFF${lines.join('\r\n')}`;
 

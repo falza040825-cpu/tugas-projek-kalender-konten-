@@ -758,6 +758,17 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
       initialViewportH = vh;
     }
 
+    // Pada layar HP (<= 768px), gunakan layout 1 kolom vertikal alami tanpa transform scale agar teks 100% tajam & mudah diketik
+    if (vw <= 768) {
+      currentBaseScale = 1;
+      stageEl.style.setProperty('--desk-scale', '1');
+      stageEl.style.setProperty('--mobile-desk-lift', '0px');
+      stageEl.style.setProperty('--mobile-focus-scale', '1');
+      stageEl.style.setProperty('--mobile-focus-tx', '0px');
+      stageEl.style.setProperty('--mobile-focus-ty', '0px');
+      return;
+    }
+
     if (initialViewportW <= STAGE_NATIVE_W) {
       const baseScale = Math.min(
         1,
@@ -791,6 +802,17 @@ export function attachLoginEvents(onLoginSuccess, showToast, rerenderLogin) {
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
     // Mobile & Tablet (<= 1160px): Fokus halus maksimal 1.15x dari baseScale, tepat terpusat tanpa memotong sisi kiri/kanan
+    // Pada layar HP (<= 768px), gunakan layout 1 kolom vertikal alami tanpa transform scale agar teks 100% tajam & mudah diketik
+    if (vw <= 768) {
+      currentBaseScale = 1;
+      stageEl.style.setProperty('--desk-scale', '1');
+      stageEl.style.setProperty('--mobile-desk-lift', '0px');
+      stageEl.style.setProperty('--mobile-focus-scale', '1');
+      stageEl.style.setProperty('--mobile-focus-tx', '0px');
+      stageEl.style.setProperty('--mobile-focus-ty', '0px');
+      return;
+    }
+
     if (initialViewportW <= STAGE_NATIVE_W) {
       const subtleScale = Math.min(1, currentBaseScale * 1.15);
       const safeTx = 0;

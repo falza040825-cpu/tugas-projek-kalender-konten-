@@ -1,23 +1,22 @@
 /**
- * Laporan Bulanan Konten (100% Data Dinamis dari Database + Ekspor CSV Nyata)
- * - Filter 2 kontrol dinamis: tombol "Semua Bulan" & pemilih bulan (<input type="month">).
- * - Seluruh metrik (Tahap Produksi, Platform, Produktivitas Anggota Tim termasuk user baru seperti zaza,
- *   Tren per Periode, dan Arsip Publikasi > 30 hari) dihitung langsung dari data konten & users aktif.
- * - Semua tombol "Ekspor CSV" mengunduh file CSV UTF-8 + BOM (\uFEFF) siap buka di Excel.
+ * Laporan Bulanan Konten & Laporan Kinerja Mandiri — Yayasan Motivator Qur'an
+ * - Ketua Tim: Laporan eksekutif lengkap (Daftar Konten, Tahap Produksi, Platform, Produktivitas Tim, Tren Periode)
+ *   dengan filter 2 kontrol (Semua Bulan + Pilih Bulan), Ekspor CSV (delimiter `;` + `sep=;`), dan Ekspor PDF Resmi A4 Portrait.
+ * - Anggota Tim ("Laporan Saya"): Hanya menampilkan kinerja pribadi (Total Selesai, Tepat Waktu, Terlambat,
+ *   % Ketepatan Waktu + progress bar warna Hijau/Kuning/Merah, daftar konten pribadi, & Ekspor PDF).
  */
 
 import {
   ROLES,
   MEMBER_STATUSES,
-  TEAM_ROLE_DEFS,
   KETUA_PIPELINE_STAGES,
   contentItems,
   usersData,
   getCurrentUser,
-  getRoleKeyForRole,
   getKetuaStageForItem,
   getSyncedPipelineStatus,
   isPublishedArchived,
+  computeMemberPerformance,
 } from '../data/mockData.js';
 import {
   escapeHtml,
@@ -25,10 +24,11 @@ import {
   normalizePlatformClass,
   exportToCSV,
 } from '../utils/helpers.js';
+import { exportExecutiveReportPDF } from '../utils/pdfReport.js';
 
 let reportState = {
-  // '' berarti "Semua Bulan"; 'YYYY-MM' berarti bulan tertentu yang dipilih user
   selectedMonth: '',
+  selfMonth: '',
 };
 
 function getMonthKeyFromDate(dateStr) {
@@ -51,9 +51,9 @@ function formatShortPeriodLabel(monthKey) {
   return d.toLocaleDateString('id-ID', { month: 'short', year: 'numeric' });
 }
 
-function getScopedContents() {
-  if (!reportState.selectedMonth) return [...contentItems];
-  return contentItems.filter(i => getMonthKeyFromDate(i.pubDate || i.deadline) === reportState.selectedMonth);
+function getScopedContents(monthKey = reportState.selectedMonth) {
+  if (!monthKey) return [...contentItems];
+  return contentItems.filter(i => getMonthKeyFromDate(i.pubDate || i.deadline) === monthKey);
 }
 
 function isContentCompleted(item) {
@@ -94,60 +94,10 @@ function computePlatformRows(scoped) {
     .sort((a, b) => b.planned - a.planned);
 }
 
-/**
- * Hitung produktivitas seluruh anggota tim aktif langsung dari `usersData` (tabel `users` MySQL)
- * & konten pada periode terpilih — termasuk anggota baru seperti "zaza" (0 jika belum ada tugas selesai).
- */
-function computeMemberRows(scoped) {
+function computeMemberRows(scoped, monthKey = reportState.selectedMonth) {
   const activeUsers = usersData.filter(u => u.status === MEMBER_STATUSES.ACTIVE);
-
   return activeUsers.map(u => {
-    const nameLower = String(u.name || '').trim().toLowerCase();
-    const roleKey = getRoleKeyForRole(u.role);
-    let assignedCount = 0;
-    let doneCount = 0;
-    let lateCount = 0;
-
-    scoped.forEach(item => {
-      if (u.role === ROLES.KETUA_TIM) {
-        const isOwner = String(item.owner || '').trim().toLowerCase() === nameLower;
-        const isTalentSlot = String(item.assignedTeam?.talent?.assignee || '').trim().toLowerCase() === nameLower && item.assignedTeam?.talent?.enabled;
-        if (isOwner || isTalentSlot) {
-          assignedCount += 1;
-          if (isContentCompleted(item)) doneCount += 1;
-          if (item.isOverdue && !isContentCompleted(item)) lateCount += 1;
-        }
-        return;
-      }
-
-      // Cek penugasan di slot divisi manapun berdasarkan nama orang
-      const matchedSlots = TEAM_ROLE_DEFS.filter(d => {
-        const sl = item.assignedTeam?.[d.key];
-        return sl?.enabled && String(sl.assignee || '').trim().toLowerCase() === nameLower;
-      });
-
-      const legacyMatch =
-        (roleKey === 'copywriter' && String(item.assigneeCopywriter || '').trim().toLowerCase() === nameLower) ||
-        (roleKey === 'editor' && String(item.assigneeEditor || '').trim().toLowerCase() === nameLower);
-
-      if (matchedSlots.length > 0) {
-        assignedCount += 1;
-        const allMySlotsDone = matchedSlots.every(d => Boolean(item.assignedTeam?.[d.key]?.done));
-        if (allMySlotsDone || isContentCompleted(item)) {
-          doneCount += 1;
-        } else if (item.isOverdue) {
-          lateCount += 1;
-        }
-      } else if (legacyMatch) {
-        assignedCount += 1;
-        if (isContentCompleted(item)) doneCount += 1;
-        else if (item.isOverdue) lateCount += 1;
-      }
-    });
-
-    const ontimeCount = Math.max(0, doneCount - lateCount);
-    const rate = assignedCount > 0 ? Math.round((doneCount / assignedCount) * 100) : 0;
-
+    const perf = computeMemberPerformance(u, scoped, monthKey ? '' : '');
     return {
       id: u.id,
       name: `${u.name} (${u.role})`,
@@ -155,11 +105,13 @@ function computeMemberRows(scoped) {
       role: u.role,
       initials: u.initials || 'AT',
       avatarClass: u.avatarClass || 'av-sand',
-      assigned: assignedCount,
-      done: doneCount,
-      ontime: ontimeCount,
-      late: lateCount,
-      rate,
+      assigned: perf.totalAssigned,
+      done: perf.totalDone,
+      ontime: perf.ontimeCount,
+      late: perf.lateCount,
+      rate: perf.ontimeRate,
+      hasEvaluatedData: perf.hasEvaluatedData,
+      rateTone: perf.rateTone,
     };
   });
 }
@@ -204,6 +156,15 @@ function rateRing(rate) {
   `;
 }
 
+function renderExportBtnGroup(csvId, pdfId, labelSuffix) {
+  return `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn-secondary" id="${csvId}" aria-label="Ekspor CSV ${escapeHtml(labelSuffix)}">Ekspor CSV</button>
+      <button type="button" class="btn-primary" id="${pdfId}" aria-label="Ekspor PDF ${escapeHtml(labelSuffix)}" style="padding:7px 12px;font-size:12px;">📄 Ekspor PDF</button>
+    </div>
+  `;
+}
+
 function renderSummaryCards(scoped) {
   const totalPlanned = scoped.length;
   const totalDone = scoped.filter(isContentCompleted).length;
@@ -237,8 +198,8 @@ function renderSummaryCards(scoped) {
   `;
 }
 
-function renderMonthlyFilterBar() {
-  const isAll = !reportState.selectedMonth;
+function renderMonthlyFilterBar(monthVal, allBtnId, pickerId) {
+  const isAll = !monthVal;
   return `
     <div class="panel" style="margin-bottom:20px;padding:14px 18px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
@@ -246,28 +207,28 @@ function renderMonthlyFilterBar() {
           <span class="filter-label" style="margin:0;">Filter Periode:</span>
           <button
             type="button"
-            id="btn-report-all-months"
+            id="${allBtnId}"
             class="filter-pill ${isAll ? 'active' : ''}"
             aria-pressed="${isAll ? 'true' : 'false'}"
           >
             Semua Bulan
           </button>
           <label
-            for="report-month-picker"
+            for="${pickerId}"
             class="filter-pill ${!isAll ? 'active' : ''}"
             style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;"
           >
             <span>Pilih Bulan:</span>
             <input
               type="month"
-              id="report-month-picker"
-              value="${escapeHtml(reportState.selectedMonth)}"
+              id="${pickerId}"
+              value="${escapeHtml(monthVal)}"
               aria-label="Pilih bulan laporan"
               style="background:transparent;border:none;color:inherit;font:inherit;font-size:12px;cursor:pointer;outline:none;"
             />
           </label>
         </div>
-        <span class="filter-summary-chip">Periode Aktif: <strong>${escapeHtml(formatMonthKeyLabel(reportState.selectedMonth))}</strong></span>
+        <span class="filter-summary-chip">Periode Aktif: <strong>${escapeHtml(formatMonthKeyLabel(monthVal))}</strong></span>
       </div>
     </div>
   `;
@@ -283,7 +244,7 @@ function renderMonthlyArchiveReport(scoped) {
         <div>
           <h2>Daftar Konten &amp; Arsip Publikasi (&gt; 30 Hari)</h2>
         </div>
-        <button type="button" class="btn-secondary" id="btn-export-contents" aria-label="Ekspor CSV daftar konten">Ekspor CSV</button>
+        ${renderExportBtnGroup('btn-export-contents', 'btn-pdf-contents', 'daftar konten')}
       </div>
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
@@ -335,11 +296,11 @@ function renderStatusBreakdown(scoped) {
 
   return `
     <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-head">
+      <div class="panel-head" style="flex-wrap:wrap;gap:10px;">
         <div>
           <h2>Jumlah Konten per Tahap Alur Produksi</h2>
         </div>
-        <button type="button" class="btn-secondary" id="btn-export-status" aria-label="Ekspor CSV tahap produksi">Ekspor CSV</button>
+        ${renderExportBtnGroup('btn-export-status', 'btn-pdf-status', 'tahap produksi')}
       </div>
       <div class="report-status-grid">
         ${stageRows.map(s => `
@@ -369,11 +330,11 @@ function renderPlatformReport(scoped) {
 
   return `
     <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-head">
+      <div class="panel-head" style="flex-wrap:wrap;gap:10px;">
         <div>
           <h2>Performa per Platform</h2>
         </div>
-        <button type="button" class="btn-secondary" id="btn-export-platform" aria-label="Ekspor CSV performa platform">Ekspor CSV</button>
+        ${renderExportBtnGroup('btn-export-platform', 'btn-pdf-platform', 'performa platform')}
       </div>
       ${rows.length === 0 ? `
         <div class="cal-empty-state" style="padding:24px;">Belum ada laporan konten untuk bulan ini.</div>
@@ -411,11 +372,11 @@ function renderMemberReport(scoped) {
 
   return `
     <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-head">
+      <div class="panel-head" style="flex-wrap:wrap;gap:10px;">
         <div>
           <h2>Produktivitas Anggota Tim</h2>
         </div>
-        <button type="button" class="btn-secondary" id="btn-export-member" aria-label="Ekspor CSV produktivitas tim">Ekspor CSV</button>
+        ${renderExportBtnGroup('btn-export-member', 'btn-pdf-member', 'produktivitas tim')}
       </div>
       ${rows.length === 0 ? `
         <div class="cal-empty-state" style="padding:24px;">Belum ada anggota tim aktif di database.</div>
@@ -438,7 +399,9 @@ function renderMemberReport(scoped) {
                 <div data-label="Selesai">${progressBar(row.done, maxDone, 'bar-lavender')}</div>
                 <div data-label="Tepat waktu">${progressBar(row.ontime, Math.max(1, row.done), 'bar-sage')}</div>
                 <div data-label="Terlambat">${progressBar(row.late, Math.max(1, row.assigned), 'bar-blush')}</div>
-                <div data-label="Ketepatan">${rateRing(row.rate)}</div>
+                <div data-label="Ketepatan">
+                  ${row.hasEvaluatedData ? rateRing(row.rate) : `<span class="cl-muted" style="font-size:11px;">0% · Belum ada data</span>`}
+                </div>
               </div>
             `).join('')}
           </div>
@@ -454,11 +417,11 @@ function renderPeriodReport() {
 
   return `
     <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-head">
+      <div class="panel-head" style="flex-wrap:wrap;gap:10px;">
         <div>
           <h2>Tren per Periode</h2>
         </div>
-        <button type="button" class="btn-secondary" id="btn-export-period" aria-label="Ekspor CSV tren periode">Ekspor CSV</button>
+        ${renderExportBtnGroup('btn-export-period', 'btn-pdf-period', 'tren periode')}
       </div>
       ${rows.length === 0 ? `
         <div class="cal-empty-state" style="padding:24px;">Belum ada data konten pada periode mana pun.</div>
@@ -496,9 +459,10 @@ export function renderReports() {
       <div class="placeholder-container">
         <span class="placeholder-badge">AKSES DIBATASI (RBAC)</span>
         <h2>Halaman Khusus Ketua Tim</h2>
-        <p>Halaman Laporan hanya dapat diakses oleh peran <strong>Ketua Tim</strong>.</p>
+        <p>Halaman Laporan tim hanya dapat diakses oleh peran <strong>Ketua Tim</strong>. Anda dapat melihat kinerja pribadi di menu <strong>Laporan Saya</strong>.</p>
         <div class="placeholder-actions">
-          <button type="button" class="btn-primary" data-route="Overview">← Kembali ke Overview</button>
+          <button type="button" class="btn-primary" data-route="Laporan Saya">Buka Laporan Saya →</button>
+          <button type="button" class="btn-secondary" data-route="Overview">← Kembali ke Overview</button>
         </div>
       </div>
     `;
@@ -512,10 +476,13 @@ export function renderReports() {
         <div class="eyebrow">WORKSPACE / LAPORAN</div>
         <h1>Laporan Bulanan Konten</h1>
       </div>
-      <button type="button" class="btn-primary" id="btn-export-all" aria-label="Ekspor CSV daftar konten">Ekspor CSV</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn-secondary" id="btn-export-all" aria-label="Ekspor CSV daftar konten">Ekspor CSV</button>
+        <button type="button" class="btn-primary" id="btn-pdf-all" aria-label="Ekspor PDF Laporan Eksekutif Lengkap">📄 Ekspor PDF Resmi</button>
+      </div>
     </div>
 
-    ${renderMonthlyFilterBar()}
+    ${renderMonthlyFilterBar(reportState.selectedMonth, 'btn-report-all-months', 'report-month-picker')}
     ${renderSummaryCards(scoped)}
     ${renderMonthlyArchiveReport(scoped)}
     ${renderStatusBreakdown(scoped)}
@@ -545,7 +512,32 @@ export function attachReportsEvents(renderApp, showToast) {
     }
   };
 
-  const exportDaftarKonten = () => {
+  const runPdfExport = (opts) => {
+    const res = exportExecutiveReportPDF(opts);
+    if (!res.ok) {
+      showToast(res.error || 'Belum ada data untuk diekspor ke PDF.');
+    } else {
+      showToast(`Laporan PDF resmi berhasil diunduh (${res.filename})`);
+    }
+  };
+
+  const periodLabel = formatMonthKeyLabel(reportState.selectedMonth);
+  const currentUser = getCurrentUser();
+  const compiledBy = `Ketua Tim Kreatif — ${currentUser?.name || 'Helza'}`;
+
+  const buildContentsTable = (scoped) => ({
+    columns: ['Judul Konten', 'Platform', 'Kategori', 'Tgl Tayang', 'Status', 'Arsip'],
+    rows: scoped.map(item => [
+      item.title,
+      item.platform,
+      item.category,
+      item.pubDate || '-',
+      getSyncedPipelineStatus(item),
+      isPublishedArchived(item) ? 'Arsip >30 Hari' : 'Aktif',
+    ]),
+  });
+
+  const exportDaftarKontenCsv = () => {
     const scoped = getScopedContents();
     const rows = scoped.map(item => [
       item.title,
@@ -564,61 +556,375 @@ export function attachReportsEvents(renderApp, showToast) {
     );
   };
 
-  document.querySelector('#btn-export-all')?.addEventListener('click', exportDaftarKonten);
-  document.querySelector('#btn-export-contents')?.addEventListener('click', exportDaftarKonten);
+  document.querySelector('#btn-export-all')?.addEventListener('click', exportDaftarKontenCsv);
+  document.querySelector('#btn-export-contents')?.addEventListener('click', exportDaftarKontenCsv);
+
+  // Ekspor PDF Lengkap (Semua Bagian)
+  document.querySelector('#btn-pdf-all')?.addEventListener('click', () => {
+    const scoped = getScopedContents();
+    const members = computeMemberRows(scoped);
+    const platforms = computePlatformRows(scoped);
+    const { stageRows, lateCount } = computeStatusRows(scoped);
+    const periods = computePeriodRows();
+    const totalDone = scoped.filter(isContentCompleted).length;
+    const totalLate = scoped.filter(i => Boolean(i.isOverdue) && !isContentCompleted(i)).length;
+    const avgRate = scoped.length > 0 ? Math.round((totalDone / scoped.length) * 100) : 0;
+
+    runPdfExport({
+      title: 'Laporan Eksekutif Produksi & Kinerja Tim Kreatif',
+      subtitle: 'Rekapitulasi Resmi Konten, Platform, Produktivitas Anggota, dan Tren Bulanan',
+      periodLabel,
+      compiledBy,
+      filename: `laporan-eksekutif-ymq-${reportState.selectedMonth || 'semua-bulan'}.pdf`,
+      kpis: [
+        { label: 'Total Anggota', value: members.length },
+        { label: 'Total Konten', value: scoped.length },
+        { label: 'Selesai / Tayang', value: totalDone },
+        { label: 'Terlambat', value: totalLate },
+        { label: 'Ketepatan Rata-rata', value: `${avgRate}%` },
+      ],
+      sections: [
+        {
+          heading: 'Produktivitas Anggota Tim',
+          columns: ['Nama Anggota', 'Role', 'Selesai', 'Tepat Waktu', 'Terlambat', 'Ketepatan Waktu'],
+          rows: members.map(r => [r.rawName, r.role, r.done, r.ontime, r.late, `${r.rate}%`]),
+        },
+        {
+          heading: 'Performa per Platform',
+          columns: ['Platform', 'Direncanakan', 'Selesai', 'Terlambat', 'Ketepatan Waktu'],
+          rows: platforms.map(r => [r.platform, r.planned, r.done, r.late, `${r.rate}%`]),
+        },
+        {
+          heading: 'Jumlah Konten per Tahap Alur Produksi',
+          columns: ['Tahap Produksi', 'Jumlah Konten'],
+          rows: [...stageRows.map(s => [s.label, s.count]), ['Terlambat', lateCount]],
+        },
+        {
+          heading: 'Tren per Periode',
+          columns: ['Periode', 'Total Konten', 'Selesai', 'Tingkat Penyelesaian'],
+          rows: periods.map(r => [r.period, r.total, r.done, `${r.total > 0 ? Math.round((r.done / r.total) * 100) : 0}%`]),
+        },
+        {
+          heading: 'Daftar Konten & Arsip Publikasi',
+          ...buildContentsTable(scoped),
+        },
+      ],
+    });
+  });
+
+  document.querySelector('#btn-pdf-contents')?.addEventListener('click', () => {
+    const scoped = getScopedContents();
+    const done = scoped.filter(isContentCompleted).length;
+    const late = scoped.filter(i => Boolean(i.isOverdue) && !isContentCompleted(i)).length;
+    const arch = scoped.filter(i => isPublishedArchived(i)).length;
+    const tbl = buildContentsTable(scoped);
+    runPdfExport({
+      title: 'Laporan Daftar Konten & Arsip Publikasi',
+      subtitle: 'Daftar lengkap jadwal konten dan arsip publikasi lebih dari 30 hari',
+      periodLabel,
+      compiledBy,
+      filename: `laporan-daftar-konten-${reportState.selectedMonth || 'semua'}.pdf`,
+      kpis: [
+        { label: 'Total Konten', value: scoped.length },
+        { label: 'Selesai / Tayang', value: done },
+        { label: 'Terlambat', value: late },
+        { label: 'Arsip >30 Hari', value: arch },
+      ],
+      columns: tbl.columns,
+      rows: tbl.rows,
+    });
+  });
 
   document.querySelector('#btn-export-status')?.addEventListener('click', () => {
     const scoped = getScopedContents();
     const { stageRows, lateCount } = computeStatusRows(scoped);
-    const rows = [
+    runCsvExport('laporan-tahap-produksi.csv', ['Tahap Produksi', 'Jumlah Konten'], [
       ...stageRows.map(s => [s.label, s.count]),
       ['Terlambat', lateCount],
-    ];
-    runCsvExport('laporan-tahap-produksi.csv', ['Tahap Produksi', 'Jumlah Konten'], rows);
+    ]);
+  });
+
+  document.querySelector('#btn-pdf-status')?.addEventListener('click', () => {
+    const scoped = getScopedContents();
+    const { stageRows, lateCount } = computeStatusRows(scoped);
+    runPdfExport({
+      title: 'Laporan Jumlah Konten per Tahap Produksi',
+      subtitle: 'Distribusi status konten berdasarkan papan Alur Produksi aktif',
+      periodLabel,
+      compiledBy,
+      filename: `laporan-tahap-produksi-${reportState.selectedMonth || 'semua'}.pdf`,
+      kpis: [
+        { label: 'Total Konten', value: scoped.length },
+        { label: 'Siap / Tayang', value: scoped.filter(isContentCompleted).length },
+        { label: 'Terlambat', value: lateCount },
+      ],
+      columns: ['Tahap Alur Produksi', 'Jumlah Konten'],
+      rows: [...stageRows.map(s => [s.label, s.count]), ['Terlambat', lateCount]],
+    });
   });
 
   document.querySelector('#btn-export-platform')?.addEventListener('click', () => {
-    const rows = computePlatformRows(getScopedContents()).map(r => [
-      r.platform,
-      r.planned,
-      r.done,
-      r.late,
-      `${r.rate}%`,
-    ]);
-    runCsvExport(
-      'laporan-performa-platform.csv',
-      ['Platform', 'Direncanakan', 'Selesai', 'Terlambat', 'Ketepatan Waktu'],
-      rows
-    );
+    const rows = computePlatformRows(getScopedContents()).map(r => [r.platform, r.planned, r.done, r.late, `${r.rate}%`]);
+    runCsvExport('laporan-performa-platform.csv', ['Platform', 'Direncanakan', 'Selesai', 'Terlambat', 'Ketepatan Waktu'], rows);
+  });
+
+  document.querySelector('#btn-pdf-platform')?.addEventListener('click', () => {
+    const scoped = getScopedContents();
+    const platRows = computePlatformRows(scoped);
+    const totalDone = platRows.reduce((s, r) => s + r.done, 0);
+    const totalLate = platRows.reduce((s, r) => s + r.late, 0);
+    const avgRate = platRows.length > 0 ? Math.round(platRows.reduce((s, r) => s + r.rate, 0) / platRows.length) : 0;
+    runPdfExport({
+      title: 'Laporan Performa Konten per Platform',
+      subtitle: 'Evaluasi capaian produksi pada kanal media sosial YMQ',
+      periodLabel,
+      compiledBy,
+      filename: `laporan-performa-platform-${reportState.selectedMonth || 'semua'}.pdf`,
+      kpis: [
+        { label: 'Jumlah Platform', value: platRows.length },
+        { label: 'Direncanakan', value: scoped.length },
+        { label: 'Selesai', value: totalDone },
+        { label: 'Terlambat', value: totalLate },
+        { label: 'Rata-rata Rate', value: `${avgRate}%` },
+      ],
+      columns: ['Platform', 'Direncanakan', 'Selesai', 'Terlambat', 'Ketepatan Waktu'],
+      rows: platRows.map(r => [r.platform, r.planned, r.done, r.late, `${r.rate}%`]),
+    });
   });
 
   document.querySelector('#btn-export-member')?.addEventListener('click', () => {
-    const rows = computeMemberRows(getScopedContents()).map(r => [
-      r.rawName,
-      r.role,
-      r.done,
-      r.ontime,
-      r.late,
-      `${r.rate}%`,
-    ]);
-    runCsvExport(
-      'laporan-produktivitas-tim.csv',
-      ['Nama Anggota', 'Role', 'Selesai', 'Tepat Waktu', 'Terlambat', 'Ketepatan Waktu'],
-      rows
-    );
+    const rows = computeMemberRows(getScopedContents()).map(r => [r.rawName, r.role, r.done, r.ontime, r.late, `${r.rate}%`]);
+    runCsvExport('laporan-produktivitas-tim.csv', ['Nama Anggota', 'Role', 'Selesai', 'Tepat Waktu', 'Terlambat', 'Ketepatan Waktu'], rows);
+  });
+
+  document.querySelector('#btn-pdf-member')?.addEventListener('click', () => {
+    const scoped = getScopedContents();
+    const members = computeMemberRows(scoped);
+    const sumDone = members.reduce((s, r) => s + r.done, 0);
+    const sumOntime = members.reduce((s, r) => s + r.ontime, 0);
+    const sumLate = members.reduce((s, r) => s + r.late, 0);
+    const evaluated = members.filter(m => m.hasEvaluatedData);
+    const avgRate = evaluated.length > 0
+      ? Math.round(evaluated.reduce((s, r) => s + r.rate, 0) / evaluated.length)
+      : 0;
+    runPdfExport({
+      title: 'Laporan Produktivitas Tim Kreatif',
+      subtitle: 'Evaluasi ketepatan waktu dan capaian produksi seluruh anggota tim aktif',
+      periodLabel,
+      compiledBy,
+      filename: `laporan-produktivitas-tim-${reportState.selectedMonth || 'semua'}.pdf`,
+      kpis: [
+        { label: 'Total Anggota', value: members.length },
+        { label: 'Total Selesai', value: sumDone },
+        { label: 'Tepat Waktu', value: sumOntime },
+        { label: 'Terlambat', value: sumLate },
+        { label: 'Rata-rata Ketepatan', value: `${avgRate}%` },
+      ],
+      columns: ['Nama Anggota', 'Role / Divisi', 'Selesai', 'Tepat Waktu', 'Terlambat', 'Ketepatan Waktu'],
+      rows: members.map(r => [r.rawName, r.role, r.done, r.ontime, r.late, `${r.rate}%`]),
+    });
   });
 
   document.querySelector('#btn-export-period')?.addEventListener('click', () => {
-    const rows = computePeriodRows().map(r => [
-      r.period,
-      r.total,
-      r.done,
-      `${r.total > 0 ? Math.round((r.done / r.total) * 100) : 0}%`,
-    ]);
-    runCsvExport(
-      'laporan-tren-periode.csv',
-      ['Periode', 'Total Konten', 'Selesai', 'Tingkat Penyelesaian'],
-      rows
-    );
+    const rows = computePeriodRows().map(r => [r.period, r.total, r.done, `${r.total > 0 ? Math.round((r.done / r.total) * 100) : 0}%`]);
+    runCsvExport('laporan-tren-periode.csv', ['Periode', 'Total Konten', 'Selesai', 'Tingkat Penyelesaian'], rows);
+  });
+
+  document.querySelector('#btn-pdf-period')?.addEventListener('click', () => {
+    const periods = computePeriodRows();
+    const sumTotal = periods.reduce((s, r) => s + r.total, 0);
+    const sumDone = periods.reduce((s, r) => s + r.done, 0);
+    const avgRate = sumTotal > 0 ? Math.round((sumDone / sumTotal) * 100) : 0;
+    runPdfExport({
+      title: 'Laporan Tren Produksi Konten per Periode',
+      subtitle: 'Perbandingan total perencanaan vs realisasi penyelesaian antar bulan',
+      periodLabel: 'Seluruh Periode Tercatat',
+      compiledBy,
+      filename: 'laporan-tren-periode-ymq.pdf',
+      kpis: [
+        { label: 'Jumlah Periode', value: periods.length },
+        { label: 'Total Konten', value: sumTotal },
+        { label: 'Total Selesai', value: sumDone },
+        { label: 'Rata-rata Selesai', value: `${avgRate}%` },
+      ],
+      columns: ['Periode', 'Total Konten', 'Selesai', 'Tingkat Penyelesaian'],
+      rows: periods.map(r => [r.period, r.total, r.done, `${r.total > 0 ? Math.round((r.done / r.total) * 100) : 0}%`]),
+    });
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Laporan Kinerja Mandiri untuk Anggota Tim ("Laporan Saya") — RBAC Pribadi
+// ─────────────────────────────────────────────────────────────────────────────
+
+function getRateBarStyle(tone) {
+  if (tone === 'green') return { barBg: '#10B981', text: '#6EE7B7', label: 'Sangat Baik (≥ 85%)' };
+  if (tone === 'amber') return { barBg: '#F59E0B', text: '#FDE68A', label: 'Cukup Baik (60–84%)' };
+  if (tone === 'red') return { barBg: '#EF4444', text: '#FCA5A5', label: 'Perlu Ditingkatkan (< 60%)' };
+  return { barBg: 'rgba(255,255,255,0.22)', text: 'rgba(255,255,255,0.65)', label: 'Belum ada data evaluasi' };
+}
+
+export function renderMemberSelfReport() {
+  const user = getCurrentUser();
+  if (!user) return '';
+
+  const perf = computeMemberPerformance(user, contentItems, reportState.selfMonth);
+  const rateStyle = getRateBarStyle(perf.rateTone);
+  const periodLabel = formatMonthKeyLabel(reportState.selfMonth);
+
+  return `
+    <div class="page-heading">
+      <div>
+        <div class="eyebrow">WORKSPACE / LAPORAN SAYA (${escapeHtml(user.role.toUpperCase())})</div>
+        <h1>Laporan Kinerja Saya</h1>
+      </div>
+      <button type="button" class="btn-primary" id="btn-self-pdf" aria-label="Ekspor PDF Laporan Kinerja Pribadi">📄 Ekspor PDF</button>
+    </div>
+
+    ${renderMonthlyFilterBar(reportState.selfMonth, 'btn-self-all-months', 'self-month-picker')}
+
+    <!-- KPI Ringkasan Pribadi -->
+    <div class="stats-grid" style="margin-bottom:20px;">
+      <article class="stat-card">
+        <div class="stat-top">
+          <span>Total Konten Selesai</span>
+          <span class="stat-icon sage">✓</span>
+        </div>
+        <div class="stat-value">${perf.totalDone}</div>
+        <div class="stat-foot"><span class="stat-muted">dari ${perf.totalAssigned} konten ditugaskan</span></div>
+      </article>
+
+      <article class="stat-card">
+        <div class="stat-top">
+          <span>Tepat Waktu</span>
+          <span class="stat-icon lavender">⏱</span>
+        </div>
+        <div class="stat-value" style="color:#6EE7B7;">${perf.ontimeCount}</div>
+        <div class="stat-foot"><span class="stat-muted">${perf.ontimePct}% dari tugas terevaluasi</span></div>
+      </article>
+
+      <article class="stat-card">
+        <div class="stat-top">
+          <span>Terlambat</span>
+          <span class="stat-icon rose">⚑</span>
+        </div>
+        <div class="stat-value" style="color:#FCA5A5;">${perf.lateCount}</div>
+        <div class="stat-foot"><span class="stat-muted">${perf.latePct}% dari tugas terevaluasi</span></div>
+      </article>
+
+      <article class="stat-card">
+        <div class="stat-top">
+          <span>Ketepatan Waktu</span>
+          <span class="stat-icon sand">★</span>
+        </div>
+        <div class="stat-value" style="color:${rateStyle.text};">${perf.ontimeRate}%</div>
+        <div class="stat-foot"><span class="stat-muted">${escapeHtml(rateStyle.label)}</span></div>
+      </article>
+    </div>
+
+    <!-- Progress Bar Ketepatan Waktu -->
+    <div class="panel" style="margin-bottom:20px;padding:18px 20px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;flex-wrap:wrap;">
+        <div>
+          <strong style="font-size:14px;color:var(--color-ink);">Persentase Ketepatan Waktu (On-Time Rate)</strong>
+          <div style="font-size:11.5px;color:var(--color-ink-muted);margin-top:2px;">
+            ${escapeHtml(user.name)} · ${escapeHtml(user.role)} · ${escapeHtml(periodLabel)}
+          </div>
+        </div>
+        <strong style="font-size:18px;color:${rateStyle.text};">${perf.ontimeRate}%</strong>
+      </div>
+
+      <div style="width:100%;height:12px;border-radius:999px;background:rgba(255,255,255,0.09);overflow:hidden;border:1px solid rgba(255,255,255,0.1);">
+        <div style="width:${perf.ontimeRate}%;height:100%;background:${rateStyle.barBg};border-radius:999px;transition:width 0.35s ease;"></div>
+      </div>
+
+      ${!perf.hasEvaluatedData ? `
+        <div style="margin-top:10px;font-size:12px;color:var(--color-ink-muted);">
+          ℹ <strong>Belum ada data evaluasi</strong> untuk periode ${escapeHtml(periodLabel)}. Statistik akan terhitung otomatis setelah tugas Anda selesai dikerjakan.
+        </div>
+      ` : ''}
+    </div>
+
+    <!-- Tabel Konten Milik Anggota -->
+    <div class="panel" style="margin-bottom:20px;">
+      <div class="panel-head">
+        <div>
+          <h2>Daftar Konten Saya (${perf.items.length})</h2>
+        </div>
+        <span class="demo-badge">${escapeHtml(periodLabel.toUpperCase())}</span>
+      </div>
+
+      ${perf.items.length === 0 ? `
+        <div class="cal-empty-state" style="padding:28px;">Belum ada data evaluasi konten untuk periode ini.</div>
+      ` : `
+        <div class="table-scroll-wrap">
+          <div class="content-list-table">
+            <div class="content-list-head" style="grid-template-columns:2.2fr 1fr 1fr 1.1fr 1fr;">
+              <span>JUDUL KONTEN</span>
+              <span>PLATFORM</span>
+              <span>TGL TAYANG</span>
+              <span>STATUS PROGRES</span>
+              <span>EVALUASI</span>
+            </div>
+            ${perf.items.map(it => {
+              const evalCls = it.evalStatus === 'Tepat Waktu'
+                ? 'st-personal-done'
+                : it.evalStatus === 'Terlambat'
+                  ? 'st-personal-revision'
+                  : 'st-personal-progress';
+              return `
+                <div class="content-list-row" style="grid-template-columns:2.2fr 1fr 1fr 1.1fr 1fr;">
+                  <div class="content-list-title"><strong>${escapeHtml(it.title)}</strong></div>
+                  <div><span class="platform-chip ${normalizePlatformClass(it.platform)}">${escapeHtml(it.platform)}</span></div>
+                  <div class="cl-muted"><strong>${escapeHtml(it.pubDate)}</strong></div>
+                  <div><span class="status-pill st-idea">${escapeHtml(it.workflowStatus)}</span></div>
+                  <div><span class="status-pill ${evalCls}">${escapeHtml(it.evalStatus)}</span></div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+export function attachMemberSelfReportEvents(renderApp, showToast) {
+  document.querySelector('#btn-self-all-months')?.addEventListener('click', () => {
+    reportState.selfMonth = '';
+    renderApp();
+  });
+
+  document.querySelector('#self-month-picker')?.addEventListener('change', (e) => {
+    reportState.selfMonth = String(e.target.value || '').trim();
+    renderApp();
+  });
+
+  document.querySelector('#btn-self-pdf')?.addEventListener('click', () => {
+    const user = getCurrentUser();
+    if (!user) return;
+    const perf = computeMemberPerformance(user, contentItems, reportState.selfMonth);
+    const periodLabel = formatMonthKeyLabel(reportState.selfMonth);
+    const res = exportExecutiveReportPDF({
+      title: `Laporan Kinerja Pribadi — ${user.name}`,
+      subtitle: `Evaluasi Ketepatan Waktu & Daftar Konten (${user.role})`,
+      periodLabel,
+      compiledBy: `${user.role} — ${user.name}`,
+      filename: `laporan-kinerja-${user.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${reportState.selfMonth || 'semua'}.pdf`,
+      kpis: [
+        { label: 'Ditugaskan', value: perf.totalAssigned },
+        { label: 'Total Selesai', value: perf.totalDone },
+        { label: 'Tepat Waktu', value: `${perf.ontimeCount} (${perf.ontimePct}%)` },
+        { label: 'Terlambat', value: `${perf.lateCount} (${perf.latePct}%)` },
+        { label: 'Ketepatan Waktu', value: `${perf.ontimeRate}%` },
+      ],
+      columns: ['Judul Konten', 'Platform', 'Kategori', 'Tgl Tayang', 'Status', 'Evaluasi'],
+      rows: perf.items.map(it => [it.title, it.platform, it.category, it.pubDate, it.workflowStatus, it.evalStatus]),
+    });
+    if (!res.ok) {
+      showToast(res.error || 'Belum ada data evaluasi untuk diekspor ke PDF.');
+    } else {
+      showToast(`Laporan PDF kinerja Anda berhasil diunduh (${res.filename})`);
+    }
   });
 }
