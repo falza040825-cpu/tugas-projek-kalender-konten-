@@ -403,15 +403,17 @@ function renderContentList(items, user) {
                 <button type="button" class="btn-secondary cl-act-btn" data-cal-id="${escapeHtml(item.id)}">
                   ${isKetua ? 'Kelola' : 'Kerja'}
                 </button>
-                <button
-                  type="button"
-                  class="btn-delete-soft cl-del-btn"
-                  data-cal-delete="${escapeHtml(item.id)}"
-                  title="Hapus konten ${escapeHtml(item.title)}"
-                  aria-label="Hapus konten ${escapeHtml(item.title)}"
-                >
-                  <span aria-hidden="true">🗑</span> Hapus
-                </button>
+                ${isKetua ? `
+                  <button
+                    type="button"
+                    class="btn-delete-soft cl-del-btn"
+                    data-cal-delete="${escapeHtml(item.id)}"
+                    title="Hapus konten ${escapeHtml(item.title)}"
+                    aria-label="Hapus konten ${escapeHtml(item.title)}"
+                  >
+                    <span aria-hidden="true">🗑</span> Hapus
+                  </button>
+                ` : ''}
               </div>
             </div>
           `;
@@ -492,7 +494,7 @@ export function renderCalendar() {
         <button type="button" class="view-toggle-btn ${calState.view === 'daily'   ? 'active' : ''}" id="cal-view-daily"   data-cal-view="daily">Harian</button>
       </div>
       <span class="filter-summary-chip" style="${activeFiltersCount === 0 ? 'opacity:0.85' : ''}">
-        ${activeFiltersCount > 0 ? `${activeFiltersCount} filter aktif` : (isKetua ? 'Mode Pengawasan Ketua Tim' : `Mode Anggota: ${role}`)}
+        ${activeFiltersCount > 0 ? `${activeFiltersCount} filter aktif` : (isKetua ? 'Mode Pengawasan Ketua Tim' : `Mode Anggota: ${escapeHtml(role)}`)}
       </span>
     </div>
 

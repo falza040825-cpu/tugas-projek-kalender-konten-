@@ -1,4 +1,5 @@
 import { navigationItems } from '../data/mockData.js';
+import { escapeHtml } from '../utils/helpers.js';
 
 export function renderPlaceholder(routeId) {
   const item = navigationItems.find(n => n.id === routeId) || {
@@ -13,7 +14,7 @@ export function renderPlaceholder(routeId) {
   return `
     <div class="page-heading">
       <div>
-        <h1>${item.label}</h1>
+        <h1>${escapeHtml(item.label)}</h1>
       </div>
       <button class="btn-secondary" data-route="Overview">
         ← Kembali ke Overview
@@ -22,9 +23,9 @@ export function renderPlaceholder(routeId) {
 
     <div class="placeholder-container">
       <div class="placeholder-badge">
-        <span>✳</span> Terjadwal pada ${phaseText}
+        <span>✳</span> Terjadwal pada ${escapeHtml(phaseText)}
       </div>
-      <h2>Halaman ${item.label} Siap Dikerjakan</h2>
+      <h2>Halaman ${escapeHtml(item.label)} Siap Dikerjakan</h2>
       <p>
         Berdasarkan <code>IMPLEMENTATION_PLAN.md</code> dan kontrak kerja <code>AGENTS.md</code>, 
         halaman operasional ini berada pada <strong>${phaseText}</strong> dan akan diimplementasikan 

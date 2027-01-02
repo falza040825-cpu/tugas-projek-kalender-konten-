@@ -139,6 +139,11 @@ function renderRolePeopleOptions(roleKey, selected = '') {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function openDeleteContentConfirmModal(itemId, renderApp, showToast, onAfterDelete = null) {
+  const user = getCurrentUser();
+  if (!user || user.role !== ROLES.KETUA_TIM) {
+    if (typeof showToast === 'function') showToast('Akses ditolak: hanya Ketua Tim yang dapat menghapus konten.');
+    return;
+  }
   const modalContainer = document.querySelector('#modal-container');
   const item = contentItems.find(c => c.id === itemId);
   if (!modalContainer || !item) return;
@@ -897,9 +902,6 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
         <div class="cal-detail-card-foot">
           <span class="filter-summary-chip">Status: ${escapeHtml(getDisplayWorkflowStage(item))}</span>
           <div class="cal-detail-foot-actions">
-            <button type="button" class="btn-delete-soft cal-del-item-btn" data-delete-content="${escapeHtml(item.id)}" aria-label="Hapus konten ${escapeHtml(item.title)}">
-              <span aria-hidden="true">🗑</span> Hapus
-            </button>
             <button type="button" class="btn-secondary cal-open-wf-btn" data-open-wf="${escapeHtml(item.id)}">
               Buka Ruang Kerja →
             </button>
@@ -1347,7 +1349,11 @@ function hydrateInlineMediaPreviews(containerEl) {
       return;
     }
 
-    const url = res.url;
+    const safeUrl = /^(blob:|https?:\/\/)/i.test(String(res.url || '')) ? escapeHtml(res.url) : '';
+    if (!safeUrl) {
+      el.innerHTML = `<div class="wf-muted-hint">⚠️ ${escapeHtml(name)} — URL media tidak valid.</div>`;
+      return;
+    }
     const sizeBadge = sizeLabel ? ` <small>(${escapeHtml(sizeLabel)})</small>` : '';
     const dlBtn = `<button type="button" class="btn-secondary wf-inline-dl-btn" data-inline-dl-id="${escapeHtml(mediaId)}" data-inline-dl-url="${escapeHtml(downloadUrl)}" data-inline-dl-name="${escapeHtml(name)}" style="padding:3px 8px;font-size:10px;height:auto;">⬇ Unduh</button>`;
 
@@ -1357,7 +1363,7 @@ function hydrateInlineMediaPreviews(containerEl) {
           <div class="wf-media-player-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <span>🎵 ${escapeHtml(name)}${sizeBadge}</span>${dlBtn}
           </div>
-          <audio controls src="${url}" style="width:100%;height:34px;"></audio>
+          <audio controls src="${safeUrl}" style="width:100%;height:34px;"></audio>
         </div>
       `;
     } else if (category === 'Gambar / Desain') {
@@ -1366,7 +1372,7 @@ function hydrateInlineMediaPreviews(containerEl) {
           <div class="wf-media-player-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <span>🖼 ${escapeHtml(name)}${sizeBadge}</span>${dlBtn}
           </div>
-          <img src="${url}" alt="" class="wf-media-img-preview" data-lightbox-src="${url}" data-lightbox-title="${escapeHtml(name)}" title="Klik untuk perbesar (Lightbox)" />
+          <img src="${safeUrl}" alt="" class="wf-media-img-preview" data-lightbox-src="${safeUrl}" data-lightbox-title="${escapeHtml(name)}" title="Klik untuk perbesar (Lightbox)" />
         </div>
       `;
       bindLightboxTriggers(el);
@@ -1384,7 +1390,7 @@ function hydrateInlineMediaPreviews(containerEl) {
           <div class="wf-media-player-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <span>🎬 ${escapeHtml(name)}${sizeBadge}</span>${dlBtn}
           </div>
-          <video controls playsinline preload="metadata" src="${url}" class="wf-media-video-preview"></video>
+          <video controls playsinline preload="metadata" src="${safeUrl}" class="wf-media-video-preview"></video>
         </div>
       `;
     }

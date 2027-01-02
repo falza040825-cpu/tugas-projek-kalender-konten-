@@ -569,7 +569,7 @@ const INITIAL_USERS = [
     name: 'Helza',
     initials: 'HZ',
     email: 'ketua@tim.com',
-    demoPassword: 'ketua123',
+    demoPassword: '',
     role: ROLES.KETUA_TIM,
     status: 'Aktif',
     joined: 'Jan 2025',
@@ -581,7 +581,7 @@ const INITIAL_USERS = [
     name: 'Nadia Putri',
     initials: 'NP',
     email: 'copywriter@tim.com',
-    demoPassword: 'copy123',
+    demoPassword: '',
     role: ROLES.COPYWRITER,
     status: 'Aktif',
     joined: 'Feb 2025',
@@ -593,7 +593,7 @@ const INITIAL_USERS = [
     name: 'Dendi',
     initials: 'DN',
     email: 'dendi@ymq.demo',
-    demoPassword: 'demo123',
+    demoPassword: '',
     role: ROLES.COPYWRITER,
     status: 'Aktif',
     joined: 'Mar 2025',
@@ -605,7 +605,7 @@ const INITIAL_USERS = [
     name: 'Didin',
     initials: 'DD',
     email: 'talent@tim.com',
-    demoPassword: 'talent123',
+    demoPassword: '',
     role: ROLES.TALENT,
     status: 'Aktif',
     joined: 'Mar 2025',
@@ -617,7 +617,7 @@ const INITIAL_USERS = [
     name: 'Raka Pratama',
     initials: 'RP',
     email: 'editor@tim.com',
-    demoPassword: 'editor123',
+    demoPassword: '',
     role: ROLES.EDITOR,
     status: 'Aktif',
     joined: 'Feb 2025',
@@ -629,7 +629,7 @@ const INITIAL_USERS = [
     name: 'Dimas Akbar',
     initials: 'DA',
     email: 'desain@tim.com',
-    demoPassword: 'desain123',
+    demoPassword: '',
     role: ROLES.DESAIN_GRAFIS,
     status: 'Aktif',
     joined: 'Apr 2025',
@@ -641,7 +641,7 @@ const INITIAL_USERS = [
     name: 'Siti Rahayu',
     initials: 'SR',
     email: 'siti@ymq.demo',
-    demoPassword: 'demo123',
+    demoPassword: '',
     role: ROLES.EDITOR,
     status: 'Aktif',
     joined: 'Jun 2025',
@@ -650,11 +650,7 @@ const INITIAL_USERS = [
   },
 ];
 
-export const demoCredentialsGuide = [
-  { email: 'ketua@tim.com',      password: 'ketua123',  role: ROLES.KETUA_TIM,  name: 'Helza',        badge: 'Super Admin' },
-  { email: 'copywriter@tim.com', password: 'copy123',   role: ROLES.COPYWRITER, name: 'Nadia Putri',  badge: 'Teks & Naskah' },
-  { email: 'editor@tim.com',     password: 'editor123', role: ROLES.EDITOR,     name: 'Raka Pratama', badge: 'Visual & Video' },
-];
+export const demoCredentialsGuide = [];
 
 export const rolesMatrix = [
   { role: ROLES.KETUA_TIM,     dashboard: true, kalender: true, pipeline: true, tugas: true, aset: true, notifikasi: true, laporan: true,  tim: true  },

@@ -7,6 +7,7 @@
  */
 
 import {
+  ROLES,
   assetsData,
   contentItems,
   getCurrentUser,
@@ -407,12 +408,18 @@ function hydrateGridLocalThumbnails(rootEl) {
       return;
     }
 
+    const safeUrl = /^(blob:|https?:\/\/)/i.test(String(res.url || '')) ? escapeHtml(res.url) : '';
+    if (!safeUrl) {
+      renderThumbError(slot, bucket === 'Video' ? '🎬' : '🖼', extBadge);
+      return;
+    }
+
     if (bucket === 'Video') {
-      slot.innerHTML = `<video class="asset-thumb-media" preload="metadata" muted playsinline src="${res.url}#t=0.1"></video><span class="asset-thumb-play" aria-hidden="true">▶</span>${extBadge}`;
+      slot.innerHTML = `<video class="asset-thumb-media" preload="metadata" muted playsinline src="${safeUrl}#t=0.1"></video><span class="asset-thumb-play" aria-hidden="true">▶</span>${extBadge}`;
       const vid = slot.querySelector('video');
       vid?.addEventListener('error', () => renderThumbError(slot, '🎬', extBadge), { once: true });
     } else {
-      slot.innerHTML = `<img class="asset-thumb-media" src="${res.url}" alt="" loading="lazy" />${extBadge}`;
+      slot.innerHTML = `<img class="asset-thumb-media" src="${safeUrl}" alt="" loading="lazy" />${extBadge}`;
       const img = slot.querySelector('img');
       img?.addEventListener('error', () => renderThumbError(slot, '🖼', extBadge), { once: true });
     }
@@ -433,6 +440,13 @@ async function openMediaPreviewModal(item, renderApp, showToast) {
   const modalContainer = document.querySelector('#modal-container');
   if (!modalContainer || !item) return;
 
+  const activeUser = getCurrentUser();
+  const canDeleteAsset = Boolean(
+    activeUser && (
+      activeUser.role === ROLES.KETUA_TIM
+      || (item.uploader && activeUser.name && item.uploader.toLowerCase() === activeUser.name.toLowerCase())
+    )
+  );
   const bucket = resolveCategoryBucket(item);
   const ext = getFileExtensionLabel(item.name);
 
@@ -455,7 +469,7 @@ async function openMediaPreviewModal(item, renderApp, showToast) {
         </div>
 
         <div class="modal-footer wf-footer-between" style="margin-top:16px;">
-          <button type="button" id="btn-preview-del" class="btn-delete-soft">🗑 Hapus File</button>
+          ${canDeleteAsset ? `<button type="button" id="btn-preview-del" class="btn-delete-soft">🗑 Hapus File</button>` : '<span></span>'}
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" id="btn-preview-dl" class="btn-primary">⬇ Unduh File</button>
             <button type="button" id="btn-preview-close" class="btn-secondary">Tutup</button>
@@ -512,7 +526,11 @@ async function openMediaPreviewModal(item, renderApp, showToast) {
     return;
   }
 
-  const mediaUrl = res.url;
+  const mediaUrl = /^(blob:|https?:\/\/)/i.test(String(res.url || '')) ? escapeHtml(res.url) : '';
+  if (!mediaUrl) {
+    renderModalMediaErr('URL media tidak valid.');
+    return;
+  }
   if (bucket === 'Video') {
     mediaBox.innerHTML = `<video src="${mediaUrl}" controls autoplay playsinline class="asset-modal-video"></video>`;
     mediaBox.querySelector('video')?.addEventListener('error', () => {
