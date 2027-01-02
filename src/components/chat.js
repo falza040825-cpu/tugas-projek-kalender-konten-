@@ -819,11 +819,7 @@ function openCreateGroupModal(onCreated, showToast) {
     <div class="modal-backdrop" id="chat-new-group-backdrop" role="dialog" aria-modal="true" aria-labelledby="chat-new-group-title">
       <div class="panel modal-card" style="width:min(520px, 100%);">
         <button type="button" class="modal-close-btn" id="close-new-group-modal" aria-label="Tutup modal">✕</button>
-        <span class="eyebrow">DISKUSI TIM · GRUP BARU</span>
-        <h2 id="chat-new-group-title" style="font-size:19px;margin:6px 0 4px;">Buat Grup Diskusi Baru</h2>
-        <p style="font-size:12px;color:var(--color-ink-secondary);margin-bottom:14px;">
-          Beri nama grup dan centang anggota tim yang akan bergabung ke ruang kolaborasi ini.
-        </p>
+        <h2 id="chat-new-group-title" style="font-size:19px;margin:0 0 14px;">Buat Grup Diskusi Baru</h2>
 
         <form id="chat-create-group-form" novalidate class="wf-form-stack">
           <div>
@@ -837,7 +833,7 @@ function openCreateGroupModal(onCreated, showToast) {
           </div>
 
           <div>
-            <span class="form-label">Pilih Anggota Grup * (Anda otomatis tergabung)</span>
+            <span class="form-label">Pilih Anggota Grup *</span>
             <div class="chat-group-checklist">
               ${contacts.map(c => `
                 <label class="chat-group-check-item">
@@ -1064,7 +1060,6 @@ export function renderChatPage() {
     <div class="chat-page-root">
       <div class="page-header">
         <div>
-          <span class="page-eyebrow">WORKSPACE / DISKUSI TIM</span>
           <h1 class="page-title">Diskusi Tim</h1>
         </div>
         <div class="chat-header-meta-pill">
@@ -1192,7 +1187,6 @@ export function renderChatPage() {
                 <span class="chat-msg-count-pill" id="chat-page-room-kind">${escapeHtml(roomBadgeLabel)}</span>
                 <span class="chat-msg-count-pill" id="chat-page-ch-count">${roomMessages.length} pesan</span>
               </div>
-              <p id="chat-page-ch-desc">${escapeHtml(activeRoom.description)}</p>
             </div>
 
             <div class="chat-header-call-actions">
@@ -1262,6 +1256,7 @@ export function attachChatPageEvents(rerenderApp, showToast) {
   const activeRoom = getActiveRoomMeta();
   if (user) {
     markChannelAsRead(activeRoom.id, user.email);
+    syncChatMarkRead(activeRoom.id).catch(() => {});
     syncChatUnreadBadges();
   }
   scrollFeedToBottom(feedEl);

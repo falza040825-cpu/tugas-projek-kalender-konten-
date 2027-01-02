@@ -1349,6 +1349,13 @@ function hydrateInitialSlotStatuses(item) {
         item.assignedTeam[d.key].status = item.assignedTeam[d.key].done ? 'done' : 'locked';
       }
     });
+    // Pastikan konten aktif (bukan proposal / selesai / review) selalu punya minimal 1 slot aktif agar masuk "Tugas Baru"
+    const isInactiveGlobal = ['Menunggu ACC Ketua', 'Siap Tayang', 'Dipublikasikan', 'Menunggu Review'].includes(st);
+    const hasAnyActiveOrDone = enabledDefs.some(d => ['todo', 'waiting_acc', 'revision', 'done'].includes(item.assignedTeam[d.key].status));
+    if (!isInactiveGlobal && !hasAnyActiveOrDone && enabledDefs.length > 0) {
+      item.assignedTeam[enabledDefs[0].key].status = 'todo';
+      item.assignedTeam[enabledDefs[0].key].done = false;
+    }
     return;
   }
 
@@ -1543,11 +1550,12 @@ export function getPreviousStageInfo(item) {
 export function getKetuaStageForItem(item) {
   if (!item) return 'ide';
   normalizeContentItem(item);
-  const st = item.status;
-  if (st === 'Dipublikasikan') return 'published';
-  if (st === 'Siap Tayang') return 'siap';
-  if (st === 'Menunggu Review') return 'review';
-  if (st === 'Menunggu ACC Ketua') return 'ide';
+  const st = String(item.status || '').trim();
+  const stLower = st.toLowerCase();
+  if (stLower === 'dipublikasikan') return 'published';
+  if (stLower === 'siap tayang') return 'siap';
+  if (stLower === 'menunggu review' || stLower === 'menunggu acc') return 'review';
+  if (stLower === 'menunggu acc ketua') return 'ide';
 
   // Prioritaskan kolom divisi yang sedang menunggu pantauan/ACC Ketua Tim
   if (item.pendingChairmanReviewRole && item.assignedTeam?.[item.pendingChairmanReviewRole]?.enabled) {
@@ -1559,7 +1567,7 @@ export function getKetuaStageForItem(item) {
     return item.pendingChairmanReviewRole;
   }
 
-  if (st === 'Ide') return 'ide';
+  if (stLower === 'ide') return 'ide';
 
   // Cari divisi pertama yang belum selesai (revision / waiting_acc / todo)
   const pendingDef = TEAM_ROLE_DEFS.find(d => {
@@ -1587,8 +1595,22 @@ export function getMemberColumnForItem(item, role) {
 }
 
 export function getNotificationsForRole(role) {
-  if (!role || role === ROLES.KETUA_TIM) return notificationsData;
-  return notificationsData.filter(n => !n.targetRole || n.targetRole === 'all' || n.targetRole === role);
+  const user = getCurrentUser();
+  const activeRole = role || user?.role || '';
+  const activeUserId = user?.id || '';
+
+  return notificationsData.filter(n => {
+    if (!activeRole || activeRole === ROLES.KETUA_TIM) {
+      if (n.targetUserId && activeUserId && n.targetUserId !== activeUserId && n.targetRole && n.targetRole !== ROLES.KETUA_TIM && n.targetRole !== 'all') {
+        return false;
+      }
+      return true;
+    }
+    if (n.targetUserId && activeUserId) {
+      return n.targetUserId === activeUserId;
+    }
+    return !n.targetRole || n.targetRole === 'all' || n.targetRole === activeRole;
+  });
 }
 
 export let usersData = deepClone(INITIAL_USERS);
@@ -1668,6 +1690,8 @@ export function syncDerivedArrays() {
   const pip = contentItems.map(item => {
     const meta = STATUS_TO_META[item.status] || STATUS_TO_META['Ide'];
     const stageAssignee = getStageAssignee(item);
+    const isoPub = String(item.pubDate || item.deadline || '').trim().slice(0, 10);
+    const isoDeadline = String(item.deadline || item.pubDate || '').trim().slice(0, 10);
     return {
       id: item.id,
       title: item.title,
@@ -1689,9 +1713,10 @@ export function syncDerivedArrays() {
       assigneeCopywriter: item.assigneeCopywriter,
       assigneeEditor: item.assigneeEditor,
       assignedTeam: item.assignedTeam,
-      pubDate: formatShortDateId(item.pubDate),
-      rawPubDate: item.pubDate,
-      prodDate: item.prodDate,
+      pubDate: formatShortDateId(isoPub || item.pubDate),
+      rawPubDate: isoPub,
+      deadline: isoDeadline,
+      prodDate: String(item.prodDate || isoPub || '').trim().slice(0, 10),
       script: item.script || '',
       caption: item.caption || '',
       inspirationUrl: item.inspirationUrl || '',
@@ -2166,30 +2191,86 @@ export function getChatMessagesByChannel(channelId) {
   return chatMessages.filter(m => m.channelId === channelId);
 }
 
+// Map unread_count otoritatif dari server MySQL per room_id (Single Source of Truth saat backend aktif)
+let serverChatUnreadMap = {};
+let hasServerChatUnreadMap = false;
+
+export function setServerChatUnreadMap(unreadMap) {
+  if (!unreadMap || typeof unreadMap !== 'object') return;
+  const next = {};
+  Object.entries(unreadMap).forEach(([k, v]) => {
+    next[String(k)] = Math.max(0, Number(v) || 0);
+  });
+  serverChatUnreadMap = next;
+  hasServerChatUnreadMap = true;
+}
+
+export function clearServerChatUnreadMap() {
+  serverChatUnreadMap = {};
+  hasServerChatUnreadMap = false;
+}
+
+function getAllVisibleRoomIdsForUser(email) {
+  const ids = new Set(chatChannels.map(c => c.id));
+  chatGroups.forEach(grp => {
+    const members = Array.isArray(grp.memberEmails) ? grp.memberEmails.map(e => String(e || '').toLowerCase()) : [];
+    if (members.length === 0 || members.includes(email) || currentUser?.role === ROLES.KETUA_TIM) {
+      ids.add(grp.id);
+    }
+  });
+  chatMessages.forEach(m => {
+    const dmPair = parseDmEmails(m.channelId);
+    if (dmPair && dmPair.includes(email)) {
+      ids.add(m.channelId);
+    }
+  });
+  Object.keys(serverChatUnreadMap).forEach(rid => {
+    const dmPair = parseDmEmails(rid);
+    if (dmPair && dmPair.includes(email)) ids.add(rid);
+  });
+  return [...ids];
+}
+
+function countLocalUnreadInChannel(channelId, email) {
+  const currentId = String(currentUser?.id || '').trim();
+  return chatMessages.filter(m => {
+    if (m.channelId !== channelId) return false;
+    const senderEmail = String(m.senderEmail || '').trim().toLowerCase();
+    const senderId = String(m.senderId || '').trim();
+    // Jangan pernah menghitung pesan milik diri sendiri sebagai belum dibaca
+    if (senderEmail && senderEmail === email) return false;
+    if (currentId && senderId && senderId === currentId) return false;
+    const readers = Array.isArray(m.readByEmails) ? m.readByEmails.map(e => String(e || '').toLowerCase()) : [];
+    return !readers.includes(email);
+  }).length;
+}
+
 export function getUnreadChatCount(userEmail = null, channelId = null) {
   const email = String(userEmail || currentUser?.email || '').trim().toLowerCase();
   if (!email) return 0;
-  return chatMessages.filter(m => {
-    if (channelId && m.channelId !== channelId) return false;
-    // Pastikan DM hanya dihitung untuk dua peserta terkait
-    const dmPair = parseDmEmails(m.channelId);
-    if (dmPair && !dmPair.includes(email)) return false;
-    // Pastikan grup hanya dihitung untuk anggotanya (atau Ketua Tim)
-    const grp = chatGroups.find(g => g.id === m.channelId);
-    if (grp && Array.isArray(grp.memberEmails) && grp.memberEmails.length > 0) {
-      if (!grp.memberEmails.map(e => e.toLowerCase()).includes(email) && currentUser?.role !== ROLES.KETUA_TIM) {
-        return false;
-      }
+
+  if (channelId) {
+    if (hasServerChatUnreadMap && Object.prototype.hasOwnProperty.call(serverChatUnreadMap, channelId)) {
+      return Math.max(0, Number(serverChatUnreadMap[channelId]) || 0);
     }
-    const readers = Array.isArray(m.readByEmails) ? m.readByEmails : [];
-    return !readers.includes(email);
-  }).length;
+    return countLocalUnreadInChannel(channelId, email);
+  }
+
+  // Total badge sidebar HARUS sama persis dengan jumlah unread aktual seluruh channel, grup, dan DM milik user
+  const visibleRooms = getAllVisibleRoomIdsForUser(email);
+  return visibleRooms.reduce((sum, rid) => sum + getUnreadChatCount(email, rid), 0);
 }
 
 export function markChannelAsRead(channelId, userEmail = null) {
   const email = String(userEmail || currentUser?.email || '').trim().toLowerCase();
   if (!email || !channelId) return false;
   let changed = false;
+  if (hasServerChatUnreadMap && Number(serverChatUnreadMap[channelId] || 0) > 0) {
+    serverChatUnreadMap[channelId] = 0;
+    changed = true;
+  } else if (hasServerChatUnreadMap) {
+    serverChatUnreadMap[channelId] = 0;
+  }
   chatMessages.forEach(m => {
     if (m.channelId !== channelId) return;
     if (!Array.isArray(m.readByEmails)) m.readByEmails = [];
@@ -3983,11 +4064,17 @@ function mapApiSlotToLocal(slot, fallbackKey) {
     })).filter(Boolean)
     : [];
 
+  const rawState = slot.slot_state || slot.slot_status || slot.status || '';
+  const cleanState = String(rawState).trim().toLowerCase();
+  const resolvedState = ['todo', 'waiting_acc', 'revision', 'done', 'locked'].includes(cleanState)
+    ? cleanState
+    : (slot.is_done || slot.done ? 'done' : 'todo');
+
   return normalizeSlotObject({
     enabled: Boolean(slot.is_enabled ?? slot.enabled ?? false),
     assignee: slot.assignee_name || slot.assignee || '',
-    status: slot.slot_state || slot.slot_status || slot.status || (slot.is_done || slot.done ? 'done' : 'todo'),
-    done: Boolean(slot.is_done ?? slot.done ?? false),
+    status: resolvedState,
+    done: Boolean(slot.is_done ?? slot.done ?? (resolvedState === 'done')),
     deliverable: slot.deliverable_text || slot.deliverable || '',
     linkUrl: slot.link_url || slot.linkUrl || '',
     attachments: atts,
@@ -4021,8 +4108,44 @@ function mapApiContentToLocal(c) {
     });
   }
 
-  const pubDate = c.pub_date || c.pubDate || c.deadline_date || c.deadline || '2026-10-16';
-  const prodDate = c.prod_date || c.prodDate || pubDate;
+  // Lampirkan top-level `c.attachments[]` dari respons backend ke masing-masing slot divisi sesuai `role_key`
+  if (Array.isArray(c.attachments) && c.attachments.length > 0) {
+    c.attachments.forEach(att => {
+      const rk = String(att?.role_key || att?.roleKey || '').trim();
+      const targetSlot = assignedTeam[rk];
+      if (!targetSlot) return;
+      const aid = att.asset_id || att.id || '';
+      const mappedAtt = normalizeAttachmentItem({
+        id: aid,
+        assetId: aid,
+        name: att.file_name || att.name || 'File Media',
+        category: detectAssetCategory(att.file_name || att.name || '', att.mime_type || '', att.asset_category || att.media_category || ''),
+        sizeLabel: att.size_label || att.sizeLabel || '',
+        mimeType: att.mime_type || att.mimeType || '',
+        downloadUrl: att.download_url || (aid ? `/api/v1/assets/${encodeURIComponent(aid)}/download` : ''),
+        storagePath: att.storage_path || '',
+        url: att.external_url || att.download_url || '',
+        isServerAsset: true,
+      });
+      if (!mappedAtt) return;
+      if (!Array.isArray(targetSlot.attachments)) targetSlot.attachments = [];
+      if (!targetSlot.attachments.some(x => x.id === mappedAtt.id)) {
+        targetSlot.attachments.push(mappedAtt);
+      }
+      if (!targetSlot.mediaId) targetSlot.mediaId = mappedAtt.id;
+      if (!targetSlot.mediaName) targetSlot.mediaName = mappedAtt.name;
+      if (!targetSlot.mediaCategory) targetSlot.mediaCategory = mappedAtt.category;
+      if (!targetSlot.mediaSizeLabel) targetSlot.mediaSizeLabel = mappedAtt.sizeLabel;
+    });
+  }
+
+  const toIsoYmd = (val) => {
+    const m = String(val || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : '';
+  };
+  const pubDate = toIsoYmd(c.pub_date || c.pubDate || c.deadline_date || c.deadline) || getTodayIsoLocal();
+  const prodDate = toIsoYmd(c.prod_date || c.prodDate) || pubDate;
+  const deadlineDate = toIsoYmd(c.deadline_date || c.deadline) || pubDate;
   const briefText = c.brief_arahan ?? c.brief_notes ?? c.notes ?? '';
 
   const mapped = {
@@ -4034,7 +4157,7 @@ function mapApiContentToLocal(c) {
     priority: c.priority_level || c.priority || 'Normal',
     prodDate,
     pubDate,
-    deadline: c.deadline_date || pubDate,
+    deadline: deadlineDate,
     date: formatShortDateId(pubDate),
     scheduleDate: formatScheduleTileDate(pubDate),
     owner: c.owner_name || c.owner || 'Helza',
@@ -4063,21 +4186,61 @@ function mapApiContentToLocal(c) {
   return normalizeContentItem(mapped);
 }
 
+export function detectAssetCategory(fileName = '', mimeType = '', fallbackCategory = '') {
+  const name = String(fileName || '').trim().toLowerCase();
+  const mime = String(mimeType || '').trim().toLowerCase();
+  const extMatch = name.match(/\.([a-z0-9]+)$/);
+  const ext = extMatch ? extMatch[1] : '';
+
+  if (['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', '3gp'].includes(ext) || mime.startsWith('video/')) {
+    return 'Video';
+  }
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'heic', 'avif'].includes(ext) || mime.startsWith('image/')) {
+    return 'Gambar / Desain';
+  }
+  if (['mp3', 'wav', 'm4a', 'ogg', 'aac', 'flac', 'opus'].includes(ext) || mime.startsWith('audio/')) {
+    return 'Audio / Backsound';
+  }
+  if (['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'csv', 'ai', 'psd', 'eps', 'zip', 'rar'].includes(ext)
+    || mime.includes('pdf') || mime.includes('word') || mime.includes('document') || mime.includes('spreadsheet')) {
+    return 'Dokumen';
+  }
+
+  const fb = String(fallbackCategory || '').trim();
+  if (fb === 'Video') return 'Video';
+  if (['Gambar / Desain', 'Desain', 'Gambar'].includes(fb)) return 'Gambar / Desain';
+  if (['Audio / Backsound', 'Audio'].includes(fb)) return 'Audio / Backsound';
+  if (fb === 'Dokumen') return 'Dokumen';
+  return 'Dokumen';
+}
+
 function mapApiAssetToLocal(a) {
   if (!a || typeof a !== 'object') return null;
-  const category = a.media_category || a.type || a.tag || 'Video';
+  const fileName = a.file_name || a.name || 'File Media';
+  const mimeType = a.mime_type || a.mimeType || '';
+  const rawCat = a.asset_category || a.media_category || a.type || a.tag || '';
+  const category = detectAssetCategory(fileName, mimeType, rawCat);
+  const rawApproved = a.is_approved ?? a.isApproved;
+  const isApproved = rawApproved === undefined ? true : (rawApproved === true || rawApproved === 1 || rawApproved === '1');
+
   return {
     id: a.asset_id || a.id || `ast-${Date.now()}`,
     mediaId: a.media_id || a.mediaId || '',
-    name: a.file_name || a.name || 'File Media',
+    contentId: a.content_id || a.contentId || '',
+    roleKey: a.role_key || a.roleKey || '',
+    name: fileName,
+    mimeType,
     type: category,
     size: a.size_label || a.size || 'Server',
     project: a.project_title || a.project || 'Produksi Tim',
     uploader: a.uploader_name || a.uploader || 'Tim Kreatif',
     initials: a.uploader_initials || a.initials || initialsFromName(a.uploader_name || a.uploader || 'TK'),
-    date: a.uploaded_label || a.date || 'Hari ini',
-    url: a.download_url || a.external_url || a.url || '#',
+    date: a.upload_date_label || a.uploaded_label || a.date || 'Hari ini',
+    storagePath: a.storage_path || a.storagePath || '',
+    downloadUrl: a.download_url || a.downloadUrl || '',
+    url: a.external_url || a.download_url || a.storage_path || a.url || '',
     tag: category,
+    isApproved,
     isServerAsset: true,
     isIndexedDb: false,
   };
@@ -4085,17 +4248,133 @@ function mapApiAssetToLocal(a) {
 
 function mapApiNotifToLocal(n) {
   if (!n || typeof n !== 'object') return null;
+  const rawRead = n.is_read ?? n.read ?? false;
+  const isRead = rawRead === true || rawRead === 1 || rawRead === '1';
   return {
     id: n.notification_id || n.id || `ntf-${Date.now()}`,
     type: n.notif_type || n.type || 'task',
-    icon: n.icon || '📋',
+    icon: n.icon_glyph || n.icon || '📋',
     title: n.title || 'Notifikasi',
-    body: n.body || '',
+    body: n.body_text || n.body || '',
     time: n.time_label || n.time || 'Baru saja',
-    read: Boolean(n.is_read ?? n.read ?? false),
+    read: isRead,
     route: n.target_route || n.route || 'Alur produksi',
     targetRole: n.target_role || n.targetRole || 'all',
+    targetUserId: n.target_user_id || n.targetUserId || null,
+    contentId: n.content_id || n.contentId || null,
+    createdAt: n.created_at || n.createdAt || '',
   };
+}
+
+export function clearNotificationsState() {
+  replaceArrayInPlace(notificationsData, []);
+}
+
+export function updateContentFull({
+  id,
+  title,
+  platform,
+  category,
+  prodDate,
+  pubDate,
+  priority,
+  inspirationUrl = '',
+  notes = '',
+  assignedTeam = null,
+}) {
+  const item = contentItems.find(c => c.id === id);
+  if (!item) return { ok: false, error: 'Konten tidak ditemukan.' };
+  normalizeContentItem(item);
+
+  if (title !== undefined) item.title = String(title).trim() || item.title;
+  if (platform !== undefined) item.platform = platform;
+  if (category !== undefined) item.category = category;
+  if (prodDate !== undefined && prodDate) item.prodDate = String(prodDate).trim().slice(0, 10);
+  if (pubDate !== undefined && pubDate) {
+    const cleanPub = String(pubDate).trim().slice(0, 10);
+    item.pubDate = cleanPub;
+    item.deadline = cleanPub;
+  }
+  if (priority !== undefined) item.priority = priority;
+  if (inspirationUrl !== undefined) item.inspirationUrl = String(inspirationUrl || '').trim();
+  if (notes !== undefined) {
+    const cleanNotes = String(notes || '').trim();
+    item.brief_arahan = cleanNotes;
+    item.notes = cleanNotes;
+  }
+
+  if (assignedTeam && typeof assignedTeam === 'object') {
+    const prevStageKey = getKetuaStageForItem(item);
+
+    TEAM_ROLE_DEFS.forEach(def => {
+      const nextCfg = assignedTeam[def.key];
+      const existing = item.assignedTeam[def.key] || normalizeSlotObject({ enabled: false });
+      const nextEnabled = Boolean(nextCfg?.enabled);
+
+      if (!nextEnabled) {
+        // Divisi dihapus dari jadwal -> nonaktifkan bersih agar hilang dari Manajemen Tugas & Tabel Progres
+        item.assignedTeam[def.key] = normalizeSlotObject({
+          enabled: false,
+          assignee: '',
+          done: false,
+          status: 'locked',
+          deliverable: '',
+          linkUrl: '',
+          attachments: [],
+        });
+        if (item.pendingChairmanReviewRole === def.key) {
+          item.pendingChairmanReviewRole = '';
+        }
+      } else {
+        existing.enabled = true;
+        existing.assignee = String(nextCfg.assignee || existing.assignee || def.label).trim();
+        if (!['todo', 'waiting_acc', 'revision', 'done'].includes(existing.status)) {
+          existing.status = existing.done ? 'done' : 'locked';
+        }
+        item.assignedTeam[def.key] = existing;
+      }
+    });
+
+    item.assigneeCopywriter = item.assignedTeam.copywriter?.enabled
+      ? (item.assignedTeam.copywriter.assignee || 'Nadia Putri')
+      : '';
+    item.assigneeEditor = item.assignedTeam.editor?.enabled
+      ? (item.assignedTeam.editor.assignee || 'Raka Pratama')
+      : '';
+
+    // Pastikan jika tahap aktif sebelumnya berada pada divisi yang dihapus (atau tidak ada slot aktif),
+    // status otomatis berpindah ke divisi aktif berikutnya yang belum selesai (atau Menunggu Review)
+    const isFinalStatus = ['Siap Tayang', 'Dipublikasikan', 'Menunggu ACC Ketua'].includes(item.status);
+    if (!isFinalStatus) {
+      const enabledDefs = TEAM_ROLE_DEFS.filter(d => item.assignedTeam[d.key]?.enabled);
+      const nextPendingDef = enabledDefs.find(d => !item.assignedTeam[d.key].done);
+
+      if (!nextPendingDef) {
+        item.status = 'Menunggu Review';
+      } else {
+        // Pastikan divisi aktif pertama yang belum selesai berstatus todo/waiting_acc/revision (bukan locked)
+        const pendingSlot = item.assignedTeam[nextPendingDef.key];
+        if (!['todo', 'waiting_acc', 'revision'].includes(pendingSlot.status)) {
+          pendingSlot.status = 'todo';
+        }
+        const prevStageRemoved = TEAM_ROLE_DEFS.some(d => d.key === prevStageKey) && !item.assignedTeam[prevStageKey]?.enabled;
+        if (prevStageRemoved || !item.assignedTeam[prevStageKey]?.enabled) {
+          item.status = nextPendingDef.stageStatus;
+        }
+      }
+    }
+  }
+
+  syncDerivedArrays();
+  saveWorkspaceState();
+  return { ok: true, item };
+}
+
+export function hydrateNotificationsFromBackend(notifications) {
+  if (!Array.isArray(notifications)) return;
+  const mappedNotifs = notifications.map(mapApiNotifToLocal).filter(Boolean);
+  replaceArrayInPlace(notificationsData, mappedNotifs);
+  saveWorkspaceState();
 }
 
 /**
@@ -4204,6 +4483,36 @@ export function hydrateFromBackendPayload({
     replaceArrayInPlace(assetsData, mappedAssets);
   }
 
+  // Cross-link assetsData yang memiliki contentId + roleKey ke slot divisi contentItems
+  // agar hasil kerja Talent / Editor / Desain Grafis selalu tampil walau endpoint list konten tidak menyertakan attachments[]
+  if (assetsData.length > 0 && contentItems.length > 0) {
+    assetsData.forEach(ast => {
+      if (!ast?.contentId || !ast?.roleKey) return;
+      const targetItem = contentItems.find(c => c.id === ast.contentId);
+      const targetSlot = targetItem?.assignedTeam?.[ast.roleKey];
+      if (!targetSlot) return;
+      if (!Array.isArray(targetSlot.attachments)) targetSlot.attachments = [];
+      if (!targetSlot.attachments.some(x => x.id === ast.id)) {
+        targetSlot.attachments.push({
+          id: ast.id,
+          assetId: ast.id,
+          name: ast.name,
+          category: detectAssetCategory(ast.name, ast.mimeType, ast.type),
+          sizeLabel: ast.size || '',
+          mimeType: ast.mimeType || '',
+          downloadUrl: ast.downloadUrl || `/api/v1/assets/${encodeURIComponent(ast.id)}/download`,
+          storagePath: ast.storagePath || '',
+          url: ast.url || '',
+          isServerAsset: true,
+        });
+      }
+      if (!targetSlot.mediaId) targetSlot.mediaId = ast.id;
+      if (!targetSlot.mediaName) targetSlot.mediaName = ast.name;
+      if (!targetSlot.mediaCategory) targetSlot.mediaCategory = ast.type;
+      if (!targetSlot.mediaSizeLabel) targetSlot.mediaSizeLabel = ast.size || '';
+    });
+  }
+
   if (Array.isArray(notifications)) {
     const mappedNotifs = notifications.map(mapApiNotifToLocal).filter(Boolean);
     replaceArrayInPlace(notificationsData, mappedNotifs);
@@ -4222,6 +4531,10 @@ export function hydrateFromBackendPayload({
     if (mappedGroups.length > 0) {
       replaceArrayInPlace(chatGroups, mappedGroups);
     }
+  }
+
+  if (roomUnreadMap && typeof roomUnreadMap === 'object') {
+    setServerChatUnreadMap(roomUnreadMap);
   }
 
   if (Array.isArray(chatMessagesList)) {

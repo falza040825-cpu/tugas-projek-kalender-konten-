@@ -15,6 +15,7 @@ import {
   getInvitableRoles,
   addCustomRole,
   getCurrentUser,
+  getTodayIsoLocal,
   quickSwitchRole,
   inviteTeamMember,
   updateMemberRoleAndStatus,
@@ -234,31 +235,46 @@ function renderUsersTable(currentUser) {
 function openMemberReportModal(targetUser, showToast, initialMonth = '') {
   const modalContainer = document.querySelector('#modal-container');
   if (!modalContainer || !targetUser) return;
-  let monthKey = initialMonth;
+  let filterMode = initialMonth ? 'date' : 'all';
+  let selectedDate = initialMonth && /^\d{4}-\d{2}$/.test(initialMonth)
+    ? `${initialMonth}-01`
+    : getTodayIsoLocal();
+
+  const validateIsoDate = (rawVal) => {
+    const m = String(rawVal || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    const yr = Number(m[1]);
+    const mo = Number(m[2]);
+    const dy = Number(m[3]);
+    if (yr < 2020 || yr > 2099 || mo < 1 || mo > 12 || dy < 1 || dy > 31) return '';
+    return `${String(yr).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(dy).padStart(2, '0')}`;
+  };
 
   const renderModalContent = () => {
+    const validDate = validateIsoDate(selectedDate) || getTodayIsoLocal();
+    const monthKey = filterMode === 'date' ? validDate.slice(0, 7) : '';
     const perf = computeMemberPerformance(targetUser, contentItems, monthKey);
     const barColor = perf.rateTone === 'green' ? '#10B981' : perf.rateTone === 'amber' ? '#F59E0B' : perf.rateTone === 'red' ? '#EF4444' : 'rgba(255,255,255,0.22)';
     const textColor = perf.rateTone === 'green' ? '#6EE7B7' : perf.rateTone === 'amber' ? '#FDE68A' : perf.rateTone === 'red' ? '#FCA5A5' : 'rgba(255,255,255,0.68)';
-    const periodLabel = monthKey
-      ? new Date(Number(monthKey.slice(0, 4)), Number(monthKey.slice(5, 7)) - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' })
-      : 'Semua Bulan';
+    const periodLabel = filterMode === 'date'
+      ? new Date(Number(validDate.slice(0, 4)), Number(validDate.slice(5, 7)) - 1, Number(validDate.slice(8, 10)))
+          .toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })
+      : 'Semua';
 
     modalContainer.innerHTML = `
       <div class="modal-backdrop" id="member-report-backdrop" role="dialog" aria-modal="true" aria-labelledby="member-report-title">
         <div class="panel modal-card" style="width:min(740px,100%);max-height:88vh;overflow-y:auto;">
           <button type="button" class="modal-close-btn" id="close-member-report" aria-label="Tutup laporan anggota">✕</button>
-          <span class="eyebrow">LAPORAN KINERJA ANGGOTA TIM</span>
-          <h2 id="member-report-title" style="font-size:20px;margin:6px 0 4px;">${escapeHtml(targetUser.name)} · ${escapeHtml(targetUser.role)}</h2>
+          <h2 id="member-report-title" style="font-size:20px;margin:0 0 4px;">${escapeHtml(targetUser.name)} · ${escapeHtml(targetUser.role)}</h2>
           <p style="font-size:12px;color:var(--color-ink-secondary);margin-bottom:14px;"><code>${escapeHtml(targetUser.email)}</code> · Periode: <strong>${escapeHtml(periodLabel)}</strong></p>
 
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <button type="button" id="btn-mr-all" class="filter-pill ${!monthKey ? 'active' : ''}">Semua Bulan</button>
-              <label for="mr-month-picker" class="filter-pill ${monthKey ? 'active' : ''}" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-                <span>Pilih Bulan:</span>
-                <input type="month" id="mr-month-picker" value="${escapeHtml(monthKey)}" style="background:transparent;border:none;color:inherit;font:inherit;font-size:12px;outline:none;" />
-              </label>
+              <button type="button" id="btn-mr-all" class="filter-pill ${filterMode !== 'date' ? 'active' : ''}">Semua</button>
+              <div class="filter-pill report-date-pill ${filterMode === 'date' ? 'active' : ''}" style="display:inline-flex;align-items:center;gap:6px;">
+                <button type="button" id="btn-mr-pick-date" style="background:transparent;border:none;color:inherit;font:inherit;padding:0;cursor:pointer;">Pilih Tanggal:</button>
+                <input type="date" id="mr-date-picker" class="report-date-input" value="${escapeHtml(validDate)}" min="2020-01-01" max="2099-12-31" aria-label="Pilih tanggal laporan anggota" />
+              </div>
             </div>
             <button type="button" class="btn-primary" id="btn-mr-export-pdf" style="padding:7px 14px;font-size:12px;">📄 Ekspor PDF</button>
           </div>
@@ -332,11 +348,26 @@ function openMemberReportModal(targetUser, showToast, initialMonth = '') {
       if (e.target.id === 'member-report-backdrop') close();
     });
     document.querySelector('#btn-mr-all')?.addEventListener('click', () => {
-      monthKey = '';
+      filterMode = 'all';
       renderModalContent();
     });
-    document.querySelector('#mr-month-picker')?.addEventListener('change', (e) => {
-      monthKey = String(e.target.value || '').trim();
+    document.querySelector('#btn-mr-pick-date')?.addEventListener('click', () => {
+      const picker = document.querySelector('#mr-date-picker');
+      selectedDate = validateIsoDate(picker?.value) || getTodayIsoLocal();
+      filterMode = 'date';
+      renderModalContent();
+    });
+    document.querySelector('#mr-date-picker')?.addEventListener('change', (e) => {
+      const valid = validateIsoDate(e.target.value);
+      if (!valid) {
+        selectedDate = getTodayIsoLocal();
+        filterMode = 'date';
+        showToast('Tanggal tidak valid (tahun minimal 2020). Disesuaikan ke tanggal hari ini.');
+        renderModalContent();
+        return;
+      }
+      selectedDate = valid;
+      filterMode = 'date';
       renderModalContent();
     });
     document.querySelector('#btn-mr-export-pdf')?.addEventListener('click', async () => {
@@ -421,10 +452,9 @@ function openEditRoleModal(user, currentUser, renderApp, showToast) {
     <div class="modal-backdrop" id="role-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="role-modal-title">
       <div class="panel modal-card" style="width:min(440px,100%);">
         <button type="button" class="modal-close-btn" id="close-role-modal" aria-label="Tutup modal">✕</button>
-        <span class="eyebrow">MANAJEMEN TIM · UBAH ROLE</span>
-        <h2 id="role-modal-title" style="font-size:19px;margin:6px 0 4px;">Ubah Role: ${escapeHtml(user.status === MEMBER_STATUSES.PENDING ? user.email : user.name)}</h2>
+        <h2 id="role-modal-title" style="font-size:19px;margin:0 0 4px;">Ubah Role: ${escapeHtml(user.status === MEMBER_STATUSES.PENDING ? user.email : user.name)}</h2>
         <p style="font-size:12px;color:var(--color-ink-secondary);margin-bottom:16px;">
-          <code>${escapeHtml(user.email)}</code> · Perubahan tersimpan di <code>localStorage</code> untuk sesi simulasi.
+          <code>${escapeHtml(user.email)}</code>
         </p>
         <form id="edit-role-form" style="display:flex;flex-direction:column;gap:14px;">
           <div>
@@ -441,15 +471,12 @@ function openEditRoleModal(user, currentUser, renderApp, showToast) {
               style="display:none;margin-top:8px;"
               maxlength="48"
             />
-            ${isSelfKetua ? `<div style="font-size:10px;color:var(--color-ink-muted);margin-top:4px;">Role Ketua Tim yang sedang aktif login tidak dapat diturunkan sendiri.</div>` : ''}
           </div>
           <div>
             <label class="form-label" for="er-status">Status Akun</label>
             <select id="er-status" class="form-control" ${isSelfKetua ? 'disabled' : ''}>
               ${statusOptions.map(st => `<option value="${escapeHtml(st)}" ${user.status === st ? 'selected' : ''}>${escapeHtml(st)}</option>`).join('')}
             </select>
-            ${isSelfKetua ? `<div style="font-size:10px;color:var(--color-ink-muted);margin-top:4px;">Akun Ketua Tim yang sedang login tidak dapat dinonaktifkan sendiri.</div>` : ''}
-            ${!hasPassword && !isSelfKetua ? `<div style="font-size:10px;color:var(--color-ink-muted);margin-top:4px;">Status otomatis menjadi <strong>Aktif</strong> setelah anggota menyelesaikan tab <em>Aktivasi Akun</em>.</div>` : ''}
           </div>
           <div class="modal-footer">
             <button type="button" class="btn-secondary" id="cancel-role-modal">Batal</button>
@@ -517,10 +544,9 @@ function openDeleteMemberModal(user, renderApp, showToast) {
     <div class="modal-backdrop" id="delete-member-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-member-title">
       <div class="panel modal-card" style="width:min(420px,100%);">
         <button type="button" class="modal-close-btn" id="close-delete-modal" aria-label="Tutup modal">✕</button>
-        <span class="eyebrow" style="color:var(--color-red-ink);">KONFIRMASI HAPUS ANGGOTA</span>
-        <h2 id="delete-member-title" style="font-size:19px;margin:6px 0 8px;">Hapus Akses Anggota?</h2>
+        <h2 id="delete-member-title" style="font-size:19px;margin:0 0 8px;">Hapus Akses Anggota?</h2>
         <p style="font-size:12px;color:var(--color-ink-secondary);line-height:1.55;margin-bottom:14px;">
-          Anggota ini akan dihapus dari daftar tim (<code>localStorage</code>) dan tidak dapat Sign In maupun Aktivasi Akun kecuali didaftarkan ulang oleh Ketua Tim.
+          Yakin ingin menghapus anggota ini dari daftar tim?
         </p>
 
         <div class="detail-kv-grid" style="margin-bottom:16px;">
@@ -596,7 +622,6 @@ export function renderUsers() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / MANAJEMEN TIM</div>
         <h1>Manajemen Tim</h1>
       </div>
     </div>

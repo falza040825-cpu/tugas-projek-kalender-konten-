@@ -431,7 +431,7 @@ export const assetsApi = {
     apiRequest('/assets/upload', {
       method: 'POST',
       body: formData,
-      timeoutMs: 60000,
+      timeoutMs: 300000,
     }),
 
   downloadUrl: (assetId) => `${getApiBaseUrl()}/assets/${encodeURIComponent(assetId)}/download`,

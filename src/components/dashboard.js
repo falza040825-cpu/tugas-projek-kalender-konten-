@@ -323,7 +323,6 @@ export function renderDashboard() {
             <span style="font-size:24px;font-weight:800;color:#60A5FA;line-height:1;">${cfg.ketuaSummary.prosesPerTim.total}</span>
             <div>
               <strong style="font-size:13px;color:var(--color-ink);display:block;">Proses per Tim</strong>
-              <span style="font-size:11px;color:var(--color-ink-muted);">Sedang dikerjakan tiap divisi</span>
             </div>
           </div>
           <div class="div-badge-row">
@@ -365,7 +364,6 @@ export function renderDashboard() {
           <div class="v7-panel-head">
             <div>
               <h2>Produksi Konten</h2>
-              <p>Tren progres penyelesaian periode berjalan</p>
             </div>
             <button type="button" class="v7-mini-pill" id="btn-chart-period" aria-label="Periode berjalan">
               ${escapeHtml(getCurrentMonthYearLabel())} ⌄
@@ -391,7 +389,6 @@ export function renderDashboard() {
           <div class="v7-panel-head">
             <div>
               <h2>${escapeHtml(cfg.attentionTitle)}</h2>
-              <p>${escapeHtml(cfg.attentionSub)}</p>
             </div>
             <button type="button" class="v7-mini-pill" data-route="Manajemen tugas">
               Semua ↗
@@ -440,7 +437,6 @@ export function renderDashboard() {
           <div class="v7-panel-head">
             <div>
               <h2>Distribusi Status</h2>
-              <p>Komposisi seluruh konten aktif</p>
             </div>
             <button type="button" class="v7-mini-pill" data-route="Alur produksi">
               Alur ↗
@@ -509,7 +505,6 @@ export function renderDashboard() {
           <div class="v7-panel-head">
             <div>
               <h2>Jadwal Terdekat</h2>
-              <p>Agenda konten yang segera tayang di kanal publikasi</p>
             </div>
             <button type="button" class="v7-mini-pill" data-route="Kalender konten">
               Kalender ↗

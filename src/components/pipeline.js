@@ -14,6 +14,7 @@ import {
   pipelineItems,
   getAllPlatforms,
   getCurrentUser,
+  getTodayIsoLocal,
   getRoleKeyForRole,
   getKetuaStageForItem,
   getKetuaProgressSummary,
@@ -24,10 +25,28 @@ import {
   undoKetuaStage,
 } from '../data/mockData.js';
 import { openNewContentModal, openContentWorkflowModal } from './contentModal.js';
+import {
+  renderMonthYearPicker,
+  attachMonthYearPicker,
+  getCurrentMonthKeyRealtime,
+  formatMonthKeyLabelId,
+  extractMonthKeyFromItem,
+  getSortableTimestampFromItem,
+} from './monthYearPicker.js';
 import { escapeHtml, isValidHttpUrl, normalizePlatformClass } from '../utils/helpers.js';
-import { syncPipelineBatchApprove, syncPipelineUndo } from '../services/backendSync.js';
+import { syncPipelineBatchApprove, syncPipelineUndo, syncWorkspaceFromBackend } from '../services/backendSync.js';
+
+function sortColumnItemsNearestFirst(items) {
+  return [...items].sort((a, b) => {
+    const dateA = getSortableTimestampFromItem(a);
+    const dateB = getSortableTimestampFromItem(b);
+    if (dateA !== dateB) return dateA - dateB;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+}
 
 let pipelineState = {
+  filterMonth: getCurrentMonthKeyRealtime(),
   filterPlatform: 'Semua',
   // Pilihan ACC Massal terpisah per kolom (stageId -> Set<itemId>)
   batchSelections: {},
@@ -40,12 +59,15 @@ function getBatchSet(stageId) {
   return pipelineState.batchSelections[stageId];
 }
 
-function applyPlatformFilter(items) {
-  if (pipelineState.filterPlatform === 'Semua') return items;
-  return items.filter(i =>
-    i.platform === pipelineState.filterPlatform ||
-    (pipelineState.filterPlatform !== 'Semua Platform' && i.platform === 'Semua Platform')
-  );
+function applyPipelineFilters(items) {
+  return items.filter(i => {
+    const okMonth = !pipelineState.filterMonth || pipelineState.filterMonth === 'Semua'
+      || extractMonthKeyFromItem(i) === pipelineState.filterMonth;
+    const okPlatform = pipelineState.filterPlatform === 'Semua'
+      || i.platform === pipelineState.filterPlatform
+      || (pipelineState.filterPlatform !== 'Semua Platform' && i.platform === 'Semua Platform');
+    return okMonth && okPlatform;
+  });
 }
 
 function renderDivisionMiniDots(item) {
@@ -179,9 +201,11 @@ function renderKetuaColumn(stage, items) {
   const archivedCount = stage.id === 'published'
     ? allStageItems.filter(i => isPublishedArchived(i)).length
     : 0;
-  const stageItems = stage.id === 'published'
-    ? allStageItems.filter(i => !isPublishedArchived(i))
-    : allStageItems;
+  const stageItems = sortColumnItemsNearestFirst(
+    stage.id === 'published'
+      ? allStageItems.filter(i => !isPublishedArchived(i))
+      : allStageItems
+  );
   const selectedSet = getBatchSet(stage.id);
   // Bersihkan ID yang sudah pindah kolom
   [...selectedSet].forEach(id => {
@@ -303,14 +327,18 @@ function renderMemberCard(item, colId, role) {
 
       <div class="pip-card-controls">
         <span class="pip-stage-mini-hint">${escapeHtml(item.priority === 'Tinggi' ? '⚑ Prioritas Tinggi' : 'Prioritas Normal')}</span>
-        <button
-          type="button"
-          class="${isTodo || isRevision ? 'btn-primary' : 'btn-secondary'} pip-open-btn"
-          data-wf-id="${escapeHtml(item.id)}"
-          style="padding:5px 12px;font-size:11px;height:auto;"
-        >
-          ${ctaLabel}
-        </button>
+        ${isDone ? `
+          <span class="task-done-locked-label" aria-label="Tugas selesai">✓ Selesai</span>
+        ` : `
+          <button
+            type="button"
+            class="${isTodo || isRevision ? 'btn-primary' : 'btn-secondary'} pip-open-btn"
+            data-wf-id="${escapeHtml(item.id)}"
+            style="padding:5px 12px;font-size:11px;height:auto;"
+          >
+            ${ctaLabel}
+          </button>
+        `}
       </div>
     </article>
   `;
@@ -320,7 +348,9 @@ function renderMemberBoard(items, role) {
   return `
     <div class="pip-board pip-board-member" id="pip-board" aria-label="Board 4 kolom alur kerja ${escapeHtml(role)}">
       ${MEMBER_PIPELINE_COLUMNS.map(col => {
-        const colItems = items.filter(i => getMemberColumnForItem(i, role) === col.id);
+        const colItems = sortColumnItemsNearestFirst(
+          items.filter(i => getMemberColumnForItem(i, role) === col.id)
+        );
         return `
           <div class="pip-col pip-col-member col-member-${col.id}" data-stage="${col.id}">
             <div class="pip-col-head">
@@ -426,16 +456,12 @@ export function renderPipeline() {
   const user = getCurrentUser();
   const role = user?.role || ROLES.COPYWRITER;
   const isKetua = role === ROLES.KETUA_TIM;
-  const items = applyPlatformFilter(pipelineItems);
-
-  const roleDesc = isKetua
-    ? 'Papan pantau lengkap 8 tahap (Ide hingga Publikasi) · Pantau estafet, sorotan PENTING, Tarik Otomatis (Recall) saat revisi, & ACC Massal per kolom.'
-    : `Papan 4 kolom fokus untuk ${role} (Tugas Baru, Menunggu ACC, Revisi, Selesai) · Tugas hanya muncul setelah divisi sebelumnya mengirim hasil.`;
+  const items = applyPipelineFilters(pipelineItems);
+  const activeMonthLabel = formatMonthKeyLabelId(pipelineState.filterMonth);
 
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / ALUR PRODUKSI</div>
         <h1>Alur Produksi</h1>
       </div>
       ${isKetua ? `
@@ -447,21 +473,26 @@ export function renderPipeline() {
 
     ${renderPipelineStats(items, role)}
 
-    <!-- Platform Filter -->
-    <div class="panel" style="margin-bottom:20px; padding:14px 20px;">
-      <div class="filter-row" style="align-items:center;justify-content:space-between;">
-        <div class="filter-group">
-          <span class="filter-label">Filter Platform</span>
-          <div class="filter-pills">
-            ${['Semua', ...getAllPlatforms()].map(p => `
-              <button type="button" class="filter-pill ${p === pipelineState.filterPlatform ? 'active' : ''}" data-pip-platform="${escapeHtml(p)}">
-                ${escapeHtml(p)}
-              </button>
-            `).join('')}
+    <!-- Platform & Month Filter -->
+    <div class="panel filter-panel-elevated" style="margin-bottom:20px; padding:14px 20px;">
+      <div class="filter-row" style="align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
+          <div class="filter-group">
+            <span class="filter-label">Filter Platform</span>
+            <div class="filter-pills">
+              ${['Semua', ...getAllPlatforms()].map(p => `
+                <button type="button" class="filter-pill ${p === pipelineState.filterPlatform ? 'active' : ''}" data-pip-platform="${escapeHtml(p)}">
+                  ${escapeHtml(p)}
+                </button>
+              `).join('')}
+            </div>
           </div>
+
+          ${renderMonthYearPicker({ id: 'pip-month-picker', label: 'Filter Bulan', selectedMonth: pipelineState.filterMonth, align: 'left' })}
         </div>
+
         <span class="filter-summary-chip">
-          ${isKetua ? `${items.length} konten lintas 8 tahap` : `Fokus antrean ${role}`}
+          ${isKetua ? `${items.length} konten · ${escapeHtml(activeMonthLabel)}` : `${escapeHtml(role)} · ${escapeHtml(activeMonthLabel)}`}
         </span>
       </div>
     </div>
@@ -484,6 +515,15 @@ export function attachPipelineEvents(renderApp, showToast) {
       pipelineState.filterPlatform = btn.dataset.pipPlatform;
       renderApp();
     });
+  });
+
+  attachMonthYearPicker({
+    id: 'pip-month-picker',
+    selectedMonth: pipelineState.filterMonth,
+    onChange: (nextMonth) => {
+      pipelineState.filterMonth = nextMonth || 'Semua';
+      renderApp();
+    },
   });
 
   // Per-Column Batch ACC bindings (Khusus Ketua Tim)
@@ -538,10 +578,14 @@ export function attachPipelineEvents(renderApp, showToast) {
 
         const count = ketuaBatchApproveColumn(ids, col);
         set.clear();
-        syncPipelineBatchApprove(ids, col).catch(() => {});
         const stageLabel = KETUA_PIPELINE_STAGES.find(s => s.id === col)?.label || col;
         showToast(`${count} konten di kolom "${stageLabel}" berhasil di-ACC massal dan diteruskan ke tahap berikutnya!`);
         renderApp();
+        syncPipelineBatchApprove(ids, col).then((apiRes) => {
+          if (apiRes?.synced) {
+            syncWorkspaceFromBackend().then(r => r?.ok && renderApp()).catch(() => {});
+          }
+        }).catch(() => {});
       });
     });
 

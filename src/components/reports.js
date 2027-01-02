@@ -13,6 +13,7 @@ import {
   contentItems,
   usersData,
   getCurrentUser,
+  getTodayIsoLocal,
   getKetuaStageForItem,
   getSyncedPipelineStatus,
   isPublishedArchived,
@@ -24,28 +25,74 @@ import {
   normalizePlatformClass,
   exportToCSV,
 } from '../utils/helpers.js';
+import {
+  renderMonthYearPicker,
+  attachMonthYearPicker,
+  formatMonthKeyLabelId,
+  extractMonthKeyFromItem,
+} from './monthYearPicker.js';
 
 async function loadPdfExporter() {
   const mod = await import('../utils/pdfReport.js');
   return mod.exportExecutiveReportPDF;
 }
 
+const MIN_REPORT_DATE = '2020-01-01';
+const MAX_REPORT_DATE = '2099-12-31';
+
 let reportState = {
-  selectedMonth: '',
-  selfMonth: '',
+  filterMode: 'all',
+  selectedDate: '',
+  ketuaListMonth: 'Semua',
+  selfMode: 'all',
+  selfDate: '',
+  selfListMonth: 'Semua',
 };
+
+function normalizeReportIsoDate(rawVal) {
+  const val = String(rawVal || '').trim();
+  const m = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 2020 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return '';
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
 
 function getMonthKeyFromDate(dateStr) {
   const m = String(dateStr || '').match(/^(\d{4})-(\d{2})/);
   return m ? `${m[1]}-${m[2]}` : '';
 }
 
+function getActiveMonthKey(mode, dateStr) {
+  if (mode !== 'date') return '';
+  const valid = normalizeReportIsoDate(dateStr) || getTodayIsoLocal();
+  return getMonthKeyFromDate(valid);
+}
+
+function formatFullDateId(dateStr) {
+  const valid = normalizeReportIsoDate(dateStr);
+  if (!valid) return 'Semua';
+  const [y, mo, d] = valid.split('-').map(Number);
+  const dt = new Date(y, mo - 1, d);
+  return dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+}
+
 function formatMonthKeyLabel(monthKey) {
-  if (!monthKey) return 'Semua Bulan';
+  if (!monthKey) return 'Semua';
   const m = String(monthKey).match(/^(\d{4})-(\d{2})$/);
   if (!m) return monthKey;
   const d = new Date(Number(m[1]), Number(m[2]) - 1, 1);
   return d.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+}
+
+function formatActivePeriodLabel(mode, dateStr) {
+  if (mode !== 'date') return 'Semua';
+  const valid = normalizeReportIsoDate(dateStr) || getTodayIsoLocal();
+  return formatFullDateId(valid);
 }
 
 function formatShortPeriodLabel(monthKey) {
@@ -55,7 +102,7 @@ function formatShortPeriodLabel(monthKey) {
   return d.toLocaleDateString('id-ID', { month: 'short', year: 'numeric' });
 }
 
-function getScopedContents(monthKey = reportState.selectedMonth) {
+function getScopedContents(monthKey = getActiveMonthKey(reportState.filterMode, reportState.selectedDate)) {
   if (!monthKey) return [...contentItems];
   return contentItems.filter(i => getMonthKeyFromDate(i.pubDate || i.deadline) === monthKey);
 }
@@ -98,7 +145,7 @@ function computePlatformRows(scoped) {
     .sort((a, b) => b.planned - a.planned);
 }
 
-function computeMemberRows(scoped, monthKey = reportState.selectedMonth) {
+function computeMemberRows(scoped, monthKey = getActiveMonthKey(reportState.filterMode, reportState.selectedDate)) {
   const activeUsers = usersData.filter(u => u.status === MEMBER_STATUSES.ACTIVE);
   return activeUsers.map(u => {
     const perf = computeMemberPerformance(u, scoped, monthKey ? '' : '');
@@ -175,7 +222,7 @@ function renderSummaryCards(scoped) {
   const totalLate = scoped.filter(i => Boolean(i.isOverdue) && !isContentCompleted(i)).length;
   const archivedCount = scoped.filter(i => isPublishedArchived(i)).length;
   const avgRate = totalPlanned > 0 ? Math.round((totalDone / totalPlanned) * 100) : 0;
-  const periodLabel = formatMonthKeyLabel(reportState.selectedMonth);
+  const periodLabel = formatActivePeriodLabel(reportState.filterMode, reportState.selectedDate);
 
   const cards = [
     { label: 'Total konten direncanakan', value: totalPlanned, kind: 'lavender', icon: '▤', sub: periodLabel },
@@ -202,8 +249,14 @@ function renderSummaryCards(scoped) {
   `;
 }
 
-function renderMonthlyFilterBar(monthVal, allBtnId, pickerId) {
-  const isAll = !monthVal;
+function renderDateFilterBar(mode, dateVal, allBtnId, pickerId, triggerId) {
+  const isAll = mode !== 'date';
+  const defaultIso = normalizeReportIsoDate(dateVal) || getTodayIsoLocal();
+  const activeMonthKey = getActiveMonthKey(mode, defaultIso);
+  const activeText = isAll
+    ? 'Semua'
+    : `${formatFullDateId(defaultIso)} (${formatMonthKeyLabel(activeMonthKey)})`;
+
   return `
     <div class="panel" style="margin-bottom:20px;padding:14px 18px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
@@ -215,50 +268,87 @@ function renderMonthlyFilterBar(monthVal, allBtnId, pickerId) {
             class="filter-pill ${isAll ? 'active' : ''}"
             aria-pressed="${isAll ? 'true' : 'false'}"
           >
-            Semua Bulan
+            Semua
           </button>
-          <label
-            for="${pickerId}"
-            class="filter-pill ${!isAll ? 'active' : ''}"
-            style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;"
+          <div
+            class="filter-pill report-date-pill ${!isAll ? 'active' : ''}"
+            style="display:inline-flex;align-items:center;gap:8px;"
           >
-            <span>Pilih Bulan:</span>
+            <button
+              type="button"
+              id="${triggerId}"
+              style="background:transparent;border:none;color:inherit;font:inherit;padding:0;cursor:pointer;"
+            >Pilih Tanggal:</button>
             <input
-              type="month"
+              type="date"
               id="${pickerId}"
-              value="${escapeHtml(monthVal)}"
-              aria-label="Pilih bulan laporan"
-              style="background:transparent;border:none;color:inherit;font:inherit;font-size:12px;cursor:pointer;outline:none;"
+              class="report-date-input"
+              value="${escapeHtml(defaultIso)}"
+              min="${MIN_REPORT_DATE}"
+              max="${MAX_REPORT_DATE}"
+              aria-label="Pilih tanggal laporan"
             />
-          </label>
+          </div>
         </div>
-        <span class="filter-summary-chip">Periode Aktif: <strong>${escapeHtml(formatMonthKeyLabel(monthVal))}</strong></span>
+        <span class="filter-summary-chip">Periode Aktif: <strong>${escapeHtml(activeText)}</strong></span>
       </div>
     </div>
   `;
 }
 
+function getKetuaArchiveFiltered(scoped) {
+  const mk = reportState.ketuaListMonth || 'Semua';
+  if (mk === 'Semua') return scoped;
+  return scoped.filter(item => extractMonthKeyFromItem(item) === mk);
+}
+
 function renderMonthlyArchiveReport(scoped) {
-  const publishedScoped = scoped.filter(i => getKetuaStageForItem(i) === 'published');
+  const listMonth = reportState.ketuaListMonth || 'Semua';
+  const isListAll = listMonth === 'Semua';
+  const archiveItems = getKetuaArchiveFiltered(scoped);
+  const publishedScoped = archiveItems.filter(i => getKetuaStageForItem(i) === 'published');
   const archivedScoped = publishedScoped.filter(i => isPublishedArchived(i));
+  const pickerLabel = isListAll ? 'Pilih Bulan' : formatMonthKeyLabelId(listMonth);
 
   return `
-    <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-head" style="flex-wrap:wrap;gap:12px;">
+    <div class="panel filter-panel-elevated" style="margin-bottom:20px;">
+      <div class="panel-head" style="flex-wrap:wrap;gap:12px;align-items:center;">
         <div>
           <h2>Daftar Konten &amp; Arsip Publikasi (&gt; 30 Hari)</h2>
         </div>
-        ${renderExportBtnGroup('btn-export-contents', 'btn-pdf-contents', 'daftar konten')}
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button
+            type="button"
+            id="btn-ketua-list-all"
+            class="filter-pill ${isListAll ? 'active' : ''}"
+            aria-pressed="${isListAll ? 'true' : 'false'}"
+          >
+            Semua
+          </button>
+          <div class="self-list-myp-wrap">
+            ${renderMonthYearPicker({
+              id: 'ketua-list-month-picker',
+              label: '',
+              selectedMonth: isListAll ? 'Semua' : listMonth,
+              align: 'right',
+            }).replace(escapeHtml(formatMonthKeyLabelId('Semua')), escapeHtml(pickerLabel))}
+          </div>
+          ${renderExportBtnGroup('btn-export-contents', 'btn-pdf-contents', 'daftar konten')}
+        </div>
       </div>
 
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-        <span class="filter-summary-chip">Total: <strong>${scoped.length}</strong></span>
+        <span class="filter-summary-chip">Total: <strong>${archiveItems.length}</strong></span>
         <span class="filter-summary-chip" style="border-color:rgba(16,185,129,0.35);">Sudah Tayang: <strong>${publishedScoped.length}</strong></span>
         <span class="filter-summary-chip" style="border-color:rgba(245,158,11,0.35);">Arsip Otomatis (&gt;30 Hari): <strong>${archivedScoped.length}</strong></span>
       </div>
 
-      ${scoped.length === 0 ? `
-        <div class="cal-empty-state" style="padding:28px;">Belum ada laporan konten untuk bulan ini.</div>
+      ${archiveItems.length === 0 ? `
+        <div class="cal-empty-state" style="padding:28px;">
+          ${isListAll
+            ? 'Belum ada laporan konten untuk bulan ini.'
+            : `Belum ada konten untuk bulan ${escapeHtml(formatMonthKeyLabelId(listMonth))}.`}
+        </div>
       ` : `
         <div class="table-scroll-wrap">
           <div class="content-list-table">
@@ -270,7 +360,7 @@ function renderMonthlyArchiveReport(scoped) {
               <span>STATUS</span>
               <span>ARSIP / LINK</span>
             </div>
-            ${scoped.map(item => {
+            ${archiveItems.map(item => {
               const isArch = isPublishedArchived(item);
               const liveUrl = isValidHttpUrl(item.livePostUrl) ? item.livePostUrl : (isValidHttpUrl(item.publishedUrl) ? item.publishedUrl : '');
               return `
@@ -477,7 +567,6 @@ export function renderReports() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / LAPORAN</div>
         <h1>Laporan Bulanan Konten</h1>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -486,7 +575,7 @@ export function renderReports() {
       </div>
     </div>
 
-    ${renderMonthlyFilterBar(reportState.selectedMonth, 'btn-report-all-months', 'report-month-picker')}
+    ${renderDateFilterBar(reportState.filterMode, reportState.selectedDate, 'btn-report-all-months', 'report-date-picker', 'btn-report-pick-date')}
     ${renderSummaryCards(scoped)}
     ${renderMonthlyArchiveReport(scoped)}
     ${renderStatusBreakdown(scoped)}
@@ -497,13 +586,47 @@ export function renderReports() {
 }
 
 export function attachReportsEvents(renderApp, showToast) {
-  document.querySelector('#btn-report-all-months')?.addEventListener('click', () => {
-    reportState.selectedMonth = '';
+  document.querySelector('#btn-ketua-list-all')?.addEventListener('click', () => {
+    reportState.ketuaListMonth = 'Semua';
     renderApp();
   });
 
-  document.querySelector('#report-month-picker')?.addEventListener('change', (e) => {
-    reportState.selectedMonth = String(e.target.value || '').trim();
+  attachMonthYearPicker({
+    id: 'ketua-list-month-picker',
+    selectedMonth: reportState.ketuaListMonth || 'Semua',
+    onChange: (nextMonth) => {
+      reportState.ketuaListMonth = nextMonth || 'Semua';
+      renderApp();
+    },
+  });
+
+  document.querySelector('#btn-report-all-months')?.addEventListener('click', () => {
+    reportState.filterMode = 'all';
+    reportState.selectedDate = '';
+    renderApp();
+  });
+
+  document.querySelector('#btn-report-pick-date')?.addEventListener('click', () => {
+    const picker = document.querySelector('#report-date-picker');
+    const valid = normalizeReportIsoDate(picker?.value) || getTodayIsoLocal();
+    reportState.filterMode = 'date';
+    reportState.selectedDate = valid;
+    renderApp();
+  });
+
+  document.querySelector('#report-date-picker')?.addEventListener('change', (e) => {
+    const valid = normalizeReportIsoDate(e.target.value);
+    if (!valid) {
+      const fallback = getTodayIsoLocal();
+      e.target.value = fallback;
+      reportState.filterMode = 'date';
+      reportState.selectedDate = fallback;
+      showToast('Tanggal tidak valid (tahun minimal 2020). Disesuaikan ke tanggal hari ini.');
+      renderApp();
+      return;
+    }
+    reportState.filterMode = 'date';
+    reportState.selectedDate = valid;
     renderApp();
   });
 
@@ -530,7 +653,9 @@ export function attachReportsEvents(renderApp, showToast) {
     }
   };
 
-  const periodLabel = formatMonthKeyLabel(reportState.selectedMonth);
+  const activeMonthKey = getActiveMonthKey(reportState.filterMode, reportState.selectedDate);
+  const periodLabel = formatActivePeriodLabel(reportState.filterMode, reportState.selectedDate);
+  const fileSlug = reportState.filterMode === 'date' ? (activeMonthKey || 'tanggal') : 'semua';
   const currentUser = getCurrentUser();
   const compiledBy = `Ketua Tim Kreatif — ${currentUser?.name || 'Helza'}`;
 
@@ -547,7 +672,10 @@ export function attachReportsEvents(renderApp, showToast) {
   });
 
   const exportDaftarKontenCsv = () => {
-    const scoped = getScopedContents();
+    const scoped = getKetuaArchiveFiltered(getScopedContents());
+    const listMonthSlug = reportState.ketuaListMonth && reportState.ketuaListMonth !== 'Semua'
+      ? reportState.ketuaListMonth
+      : fileSlug;
     const rows = scoped.map(item => [
       item.title,
       item.platform,
@@ -559,7 +687,7 @@ export function attachReportsEvents(renderApp, showToast) {
       item.livePostUrl || item.publishedUrl || '-',
     ]);
     runCsvExport(
-      'laporan-daftar-konten.csv',
+      `laporan-daftar-konten-${listMonthSlug}.csv`,
       ['Judul Konten', 'Platform', 'Kategori', 'Tgl Produksi', 'Tgl Tayang', 'Status', 'Arsip', 'Link Tayang'],
       rows
     );
@@ -584,7 +712,7 @@ export function attachReportsEvents(renderApp, showToast) {
       subtitle: 'Rekapitulasi Resmi Konten, Platform, Produktivitas Anggota, dan Tren Bulanan',
       periodLabel,
       compiledBy,
-      filename: `laporan-eksekutif-ymq-${reportState.selectedMonth || 'semua-bulan'}.pdf`,
+      filename: `laporan-eksekutif-ymq-${fileSlug}.pdf`,
       kpis: [
         { label: 'Total Anggota', value: members.length },
         { label: 'Total Konten', value: scoped.length },
@@ -622,17 +750,20 @@ export function attachReportsEvents(renderApp, showToast) {
   });
 
   document.querySelector('#btn-pdf-contents')?.addEventListener('click', () => {
-    const scoped = getScopedContents();
+    const scoped = getKetuaArchiveFiltered(getScopedContents());
+    const listMonth = reportState.ketuaListMonth || 'Semua';
+    const listPeriodLabel = listMonth !== 'Semua' ? formatMonthKeyLabelId(listMonth) : periodLabel;
+    const listSlug = listMonth !== 'Semua' ? listMonth : fileSlug;
     const done = scoped.filter(isContentCompleted).length;
     const late = scoped.filter(i => Boolean(i.isOverdue) && !isContentCompleted(i)).length;
     const arch = scoped.filter(i => isPublishedArchived(i)).length;
     const tbl = buildContentsTable(scoped);
     runPdfExport({
-      title: 'Laporan Daftar Konten & Arsip Publikasi',
+      title: `Laporan Daftar Konten & Arsip Publikasi${listMonth !== 'Semua' ? ` — ${listPeriodLabel}` : ''}`,
       subtitle: 'Daftar lengkap jadwal konten dan arsip publikasi lebih dari 30 hari',
-      periodLabel,
+      periodLabel: listPeriodLabel,
       compiledBy,
-      filename: `laporan-daftar-konten-${reportState.selectedMonth || 'semua'}.pdf`,
+      filename: `laporan-daftar-konten-${listSlug}.pdf`,
       kpis: [
         { label: 'Total Konten', value: scoped.length },
         { label: 'Selesai / Tayang', value: done },
@@ -661,7 +792,7 @@ export function attachReportsEvents(renderApp, showToast) {
       subtitle: 'Distribusi status konten berdasarkan papan Alur Produksi aktif',
       periodLabel,
       compiledBy,
-      filename: `laporan-tahap-produksi-${reportState.selectedMonth || 'semua'}.pdf`,
+      filename: `laporan-tahap-produksi-${fileSlug}.pdf`,
       kpis: [
         { label: 'Total Konten', value: scoped.length },
         { label: 'Siap / Tayang', value: scoped.filter(isContentCompleted).length },
@@ -688,7 +819,7 @@ export function attachReportsEvents(renderApp, showToast) {
       subtitle: 'Evaluasi capaian produksi pada kanal media sosial YMQ',
       periodLabel,
       compiledBy,
-      filename: `laporan-performa-platform-${reportState.selectedMonth || 'semua'}.pdf`,
+      filename: `laporan-performa-platform-${fileSlug}.pdf`,
       kpis: [
         { label: 'Jumlah Platform', value: platRows.length },
         { label: 'Direncanakan', value: scoped.length },
@@ -721,7 +852,7 @@ export function attachReportsEvents(renderApp, showToast) {
       subtitle: 'Evaluasi ketepatan waktu dan capaian produksi seluruh anggota tim aktif',
       periodLabel,
       compiledBy,
-      filename: `laporan-produktivitas-tim-${reportState.selectedMonth || 'semua'}.pdf`,
+      filename: `laporan-produktivitas-tim-${fileSlug}.pdf`,
       kpis: [
         { label: 'Total Anggota', value: members.length },
         { label: 'Total Selesai', value: sumDone },
@@ -777,20 +908,26 @@ export function renderMemberSelfReport() {
   const user = getCurrentUser();
   if (!user) return '';
 
-  const perf = computeMemberPerformance(user, contentItems, reportState.selfMonth);
+  const activeSelfMonth = getActiveMonthKey(reportState.selfMode, reportState.selfDate);
+  const perf = computeMemberPerformance(user, contentItems, activeSelfMonth);
   const rateStyle = getRateBarStyle(perf.rateTone);
-  const periodLabel = formatMonthKeyLabel(reportState.selfMonth);
+  const periodLabel = formatActivePeriodLabel(reportState.selfMode, reportState.selfDate);
+  const listFilterMonth = reportState.selfListMonth || 'Semua';
+  const filteredSelfItems = listFilterMonth === 'Semua'
+    ? perf.items
+    : perf.items.filter(it => extractMonthKeyFromItem(it) === listFilterMonth);
+  const isSelfListAll = listFilterMonth === 'Semua';
+  const selfListPickerLabel = isSelfListAll ? 'Pilih Bulan' : formatMonthKeyLabelId(listFilterMonth);
 
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / LAPORAN SAYA (${escapeHtml(user.role.toUpperCase())})</div>
         <h1>Laporan Kinerja Saya</h1>
       </div>
       <button type="button" class="btn-primary" id="btn-self-pdf" aria-label="Ekspor PDF Laporan Kinerja Pribadi">📄 Ekspor PDF</button>
     </div>
 
-    ${renderMonthlyFilterBar(reportState.selfMonth, 'btn-self-all-months', 'self-month-picker')}
+    ${renderDateFilterBar(reportState.selfMode, reportState.selfDate, 'btn-self-all-months', 'self-date-picker', 'btn-self-pick-date')}
 
     <!-- KPI Ringkasan Pribadi -->
     <div class="stats-grid" style="margin-bottom:20px;">
@@ -855,16 +992,37 @@ export function renderMemberSelfReport() {
     </div>
 
     <!-- Tabel Konten Milik Anggota -->
-    <div class="panel" style="margin-bottom:20px;">
-      <div class="panel-head">
+    <div class="panel filter-panel-elevated" style="margin-bottom:20px;">
+      <div class="panel-head" style="flex-wrap:wrap;gap:12px;align-items:center;">
         <div>
-          <h2>Daftar Konten Saya (${perf.items.length})</h2>
+          <h2>Daftar Konten Saya (${filteredSelfItems.length})</h2>
         </div>
-        <span class="demo-badge">${escapeHtml(periodLabel.toUpperCase())}</span>
+        <div class="self-list-filter-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button
+            type="button"
+            id="btn-self-list-all"
+            class="filter-pill ${isSelfListAll ? 'active' : ''}"
+            aria-pressed="${isSelfListAll ? 'true' : 'false'}"
+          >
+            Semua
+          </button>
+          <div class="self-list-myp-wrap">
+            ${renderMonthYearPicker({
+              id: 'self-list-month-picker',
+              label: '',
+              selectedMonth: isSelfListAll ? 'Semua' : listFilterMonth,
+              align: 'right',
+            }).replace(escapeHtml(formatMonthKeyLabelId('Semua')), escapeHtml(selfListPickerLabel))}
+          </div>
+        </div>
       </div>
 
-      ${perf.items.length === 0 ? `
-        <div class="cal-empty-state" style="padding:28px;">Belum ada data evaluasi konten untuk periode ini.</div>
+      ${filteredSelfItems.length === 0 ? `
+        <div class="cal-empty-state" style="padding:28px;">
+          ${isSelfListAll
+            ? 'Belum ada data evaluasi konten untuk periode ini.'
+            : `Belum ada konten untuk bulan ${escapeHtml(formatMonthKeyLabelId(listFilterMonth))}.`}
+        </div>
       ` : `
         <div class="table-scroll-wrap">
           <div class="content-list-table">
@@ -875,7 +1033,7 @@ export function renderMemberSelfReport() {
               <span>STATUS PROGRES</span>
               <span>EVALUASI</span>
             </div>
-            ${perf.items.map(it => {
+            ${filteredSelfItems.map(it => {
               const evalCls = it.evalStatus === 'Tepat Waktu'
                 ? 'st-personal-done'
                 : it.evalStatus === 'Terlambat'
@@ -900,20 +1058,55 @@ export function renderMemberSelfReport() {
 
 export function attachMemberSelfReportEvents(renderApp, showToast) {
   document.querySelector('#btn-self-all-months')?.addEventListener('click', () => {
-    reportState.selfMonth = '';
+    reportState.selfMode = 'all';
+    reportState.selfDate = '';
     renderApp();
   });
 
-  document.querySelector('#self-month-picker')?.addEventListener('change', (e) => {
-    reportState.selfMonth = String(e.target.value || '').trim();
+  document.querySelector('#btn-self-pick-date')?.addEventListener('click', () => {
+    const picker = document.querySelector('#self-date-picker');
+    const valid = normalizeReportIsoDate(picker?.value) || getTodayIsoLocal();
+    reportState.selfMode = 'date';
+    reportState.selfDate = valid;
     renderApp();
+  });
+
+  document.querySelector('#self-date-picker')?.addEventListener('change', (e) => {
+    const valid = normalizeReportIsoDate(e.target.value);
+    if (!valid) {
+      const fallback = getTodayIsoLocal();
+      e.target.value = fallback;
+      reportState.selfMode = 'date';
+      reportState.selfDate = fallback;
+      showToast('Tanggal tidak valid (tahun minimal 2020). Disesuaikan ke tanggal hari ini.');
+      renderApp();
+      return;
+    }
+    reportState.selfMode = 'date';
+    reportState.selfDate = valid;
+    renderApp();
+  });
+
+  document.querySelector('#btn-self-list-all')?.addEventListener('click', () => {
+    reportState.selfListMonth = 'Semua';
+    renderApp();
+  });
+
+  attachMonthYearPicker({
+    id: 'self-list-month-picker',
+    selectedMonth: reportState.selfListMonth || 'Semua',
+    onChange: (nextMonth) => {
+      reportState.selfListMonth = nextMonth || 'Semua';
+      renderApp();
+    },
   });
 
   document.querySelector('#btn-self-pdf')?.addEventListener('click', async () => {
     const user = getCurrentUser();
     if (!user) return;
-    const perf = computeMemberPerformance(user, contentItems, reportState.selfMonth);
-    const periodLabel = formatMonthKeyLabel(reportState.selfMonth);
+    const activeSelfMonth = getActiveMonthKey(reportState.selfMode, reportState.selfDate);
+    const perf = computeMemberPerformance(user, contentItems, activeSelfMonth);
+    const periodLabel = formatActivePeriodLabel(reportState.selfMode, reportState.selfDate);
     try {
       const exportExecutiveReportPDF = await loadPdfExporter();
       const res = exportExecutiveReportPDF({
@@ -921,7 +1114,7 @@ export function attachMemberSelfReportEvents(renderApp, showToast) {
         subtitle: `Evaluasi Ketepatan Waktu & Daftar Konten (${user.role})`,
         periodLabel,
         compiledBy: `${user.role} — ${user.name}`,
-        filename: `laporan-kinerja-${user.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${reportState.selfMonth || 'semua'}.pdf`,
+        filename: `laporan-kinerja-${user.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${activeSelfMonth || 'semua'}.pdf`,
         kpis: [
           { label: 'Ditugaskan', value: perf.totalAssigned },
           { label: 'Total Selesai', value: perf.totalDone },

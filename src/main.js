@@ -15,6 +15,7 @@ import {
   navigationItems,
   ROLES,
   getCurrentUser,
+  getNotificationsForRole,
   canAccessRoute,
   quickSwitchRole,
   logoutCurrentUser,
@@ -23,7 +24,7 @@ import {
 } from './data/mockData.js';
 import { escapeHtml } from './utils/helpers.js';
 import { renderLogin, attachLoginEvents, resetAuthUiState, cleanupCinematicOverlay } from './components/login.js';
-import { renderSidebar } from './components/sidebar.js';
+import { renderSidebar, syncSidebarAndTopbarBadges } from './components/sidebar.js';
 import { renderTopbar } from './components/topbar.js';
 import { renderDashboard, attachDashboardEvents } from './components/dashboard.js';
 import { renderPlaceholder } from './components/placeholder.js';
@@ -45,14 +46,18 @@ import {
   attachChatPageEvents,
   renderFloatingChatWidget,
   attachFloatingChatEvents,
+  syncChatUnreadBadges,
   resetChatUiState,
   initGlobalCallListener,
 } from './components/chat.js';
 import { openNewContentModal } from './components/contentModal.js';
+import { closeAllMonthYearPickers } from './components/monthYearPicker.js';
 import { onUnauthorized } from './services/apiClient.js';
 import {
   bootstrapBackendSession,
+  isBackendSessionActive,
   logoutFromBackend,
+  startLightBadgePolling,
   startLivePolling,
   stopLivePolling,
   syncWorkspaceFromBackend,
@@ -94,7 +99,10 @@ function showToast(message) {
   }, 3000);
 }
 
+let lastRouteSyncAt = 0;
+
 function navigateTo(targetRoute, extraDocKey = null) {
+  closeAllMonthYearPickers();
   const user = getCurrentUser();
   if (!user) return;
 
@@ -113,6 +121,30 @@ function navigateTo(targetRoute, extraDocKey = null) {
   state.sidebarOpen = false;
   renderApp();
   window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  // Sinkronisasi data terbaru dari server MySQL secara diam-diam saat berpindah halaman operasional
+  const syncableRoutes = new Set([
+    'Overview',
+    'Kalender konten',
+    'Manajemen tugas',
+    'Alur produksi',
+    'Aset & file',
+    'Notifikasi',
+    'Laporan',
+    'Laporan Saya',
+    'Manajemen Tim',
+  ]);
+  const nowTs = Date.now();
+  if (isBackendSessionActive() && syncableRoutes.has(normalizedRoute) && (nowTs - lastRouteSyncAt) > 1500) {
+    lastRouteSyncAt = nowTs;
+    syncWorkspaceFromBackend().then((res) => {
+      if (!res?.ok) return;
+      const modalOpen = Boolean(document.querySelector('#modal-container')?.innerHTML?.trim());
+      if (!modalOpen && state.currentRoute === normalizedRoute) {
+        renderApp();
+      }
+    }).catch(() => {});
+  }
 }
 
 function renderApp() {
@@ -141,6 +173,7 @@ function renderApp() {
       if (!opts.cinematic) {
         showToast(`Selamat datang, ${loggedUser.name} · Peran terdeteksi: ${loggedUser.role}`);
       }
+      ensureLightBadgePollingRunning();
     }, showToast, rerenderLogin);
     return;
   }
@@ -586,9 +619,38 @@ onUnauthorized((msg) => {
   showToast(msg || 'Sesi autentikasi berakhir. Silakan Sign In kembali.');
 });
 
+let lastNotifSnapshotSig = '';
+
+function getNotifSignatureForCurrentUser() {
+  const user = getCurrentUser();
+  if (!user) return '';
+  const list = getNotificationsForRole(user.role);
+  const unread = list.filter(n => !n.read).length;
+  const firstId = list[0]?.id || '';
+  return `${list.length}:${unread}:${firstId}`;
+}
+
+function ensureLightBadgePollingRunning() {
+  if (!isBackendSessionActive()) return;
+  lastNotifSnapshotSig = getNotifSignatureForCurrentUser();
+  startLightBadgePolling(() => {
+    syncSidebarAndTopbarBadges();
+    syncChatUnreadBadges();
+    const nextSig = getNotifSignatureForCurrentUser();
+    const modalOpen = Boolean(document.querySelector('#modal-container')?.innerHTML?.trim());
+    if (state.currentRoute === 'Notifikasi' && !modalOpen && nextSig !== lastNotifSnapshotSig) {
+      lastNotifSnapshotSig = nextSig;
+      renderApp();
+    } else {
+      lastNotifSnapshotSig = nextSig;
+    }
+  }, 12000);
+}
+
 renderApp();
 
 // Jika JWT tersimpan di localStorage, verifikasi sesi & sinkronkan 1x saat halaman dibuka (tanpa auto-reload global)
 bootstrapBackendSession(() => {
   renderApp();
+  ensureLightBadgePollingRunning();
 });

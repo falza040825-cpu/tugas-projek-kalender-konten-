@@ -26,6 +26,7 @@ import {
   chatApi,
   reportsApi,
 } from './apiClient.js';
+import { clearAuthenticatedBlobCache } from '../utils/assetBlobLoader.js';
 
 import {
   ROLES,
@@ -37,6 +38,10 @@ import {
   logoutCurrentUser,
   setSessionUserFromBackend,
   hydrateFromBackendPayload,
+  hydrateNotificationsFromBackend,
+  clearNotificationsState,
+  setServerChatUnreadMap,
+  clearServerChatUnreadMap,
   syncDerivedArrays,
   saveWorkspaceState,
 } from '../data/mockData.js';
@@ -46,6 +51,7 @@ import {
 } from '../config/appConfig.js';
 
 let livePollTimerId = null;
+let lightBadgePollTimerId = null;
 const knownServerDmRooms = new Set();
 
 export const apiSyncState = {
@@ -345,15 +351,87 @@ export function stopLivePolling() {
     clearInterval(livePollTimerId);
     livePollTimerId = null;
   }
+  if (lightBadgePollTimerId !== null) {
+    clearInterval(lightBadgePollTimerId);
+    lightBadgePollTimerId = null;
+  }
+}
+
+/**
+ * Polling ringan khusus badge Notifikasi & Diskusi Tim (tiap 12 detik, diam-diam di latar belakang
+ * tanpa loading spinner maupun reload halaman).
+ */
+export async function syncNotificationsAndChatBadgesLight() {
+  if (!getAuthToken()) return { ok: false, skipped: true };
+  try {
+    const [notifRes, chatRoomsRes] = await Promise.allSettled([
+      notificationsApi.list(),
+      chatApi.rooms(),
+    ]);
+
+    let notifUpdated = false;
+    if (notifRes.status === 'fulfilled' && notifRes.value?.data) {
+      const list = Array.isArray(notifRes.value.data)
+        ? notifRes.value.data
+        : (notifRes.value.data.notifications || notifRes.value.data.items || []);
+      hydrateNotificationsFromBackend(list);
+      notifUpdated = true;
+    }
+
+    let chatUpdated = false;
+    if (chatRoomsRes.status === 'fulfilled' && chatRoomsRes.value?.data) {
+      const payload = chatRoomsRes.value.data;
+      const rooms = [
+        ...(Array.isArray(payload.channels) ? payload.channels : []),
+        ...(Array.isArray(payload.groups) ? payload.groups : []),
+        ...(Array.isArray(payload.dm_contacts) ? payload.dm_contacts.filter(d => Boolean(d.has_room)) : []),
+      ];
+      const map = {};
+      rooms.forEach(r => {
+        const rid = r.room_id || r.id;
+        if (rid && r.unread_count !== undefined && r.unread_count !== null) {
+          map[rid] = Math.max(0, Number(r.unread_count) || 0);
+        }
+      });
+      setServerChatUnreadMap(map);
+      chatUpdated = true;
+    }
+
+    return { ok: true, notifUpdated, chatUpdated };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function startLightBadgePolling(onUpdated, intervalMs = 12000) {
+  if (lightBadgePollTimerId !== null) {
+    clearInterval(lightBadgePollTimerId);
+    lightBadgePollTimerId = null;
+  }
+  if (!getAuthToken()) return;
+  lightBadgePollTimerId = setInterval(async () => {
+    if (!getAuthToken()) {
+      stopLivePolling();
+      return;
+    }
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const res = await syncNotificationsAndChatBadgesLight();
+    if (res?.ok && typeof onUpdated === 'function') {
+      onUpdated(res);
+    }
+  }, intervalMs);
 }
 
 /**
  * Auto-polling global dinonaktifkan agar halaman tidak berkedip/reload sendiri.
  * Sinkronisasi data dilakukan saat halaman dibuka, setelah mutasi, saat tombol Refresh diklik,
- * atau secara diam-diam khusus pada modul Diskusi Tim.
+ * atau secara diam-diam pada badge notifikasi/chat.
  */
 export function startLivePolling() {
-  stopLivePolling();
+  if (livePollTimerId !== null) {
+    clearInterval(livePollTimerId);
+    livePollTimerId = null;
+  }
 }
 
 /**
@@ -371,6 +449,9 @@ export async function logoutFromBackend() {
     }
   }
   clearAuthToken();
+  clearServerChatUnreadMap();
+  clearNotificationsState();
+  clearAuthenticatedBlobCache();
   logoutCurrentUser();
   apiSyncState.mode = 'idle';
   apiSyncState.lastError = '';
@@ -391,10 +472,24 @@ async function runWriteThrough(fn, fallbackLabel = 'Aksi') {
   } catch (err) {
     if (err?.isNetworkError) {
       markOffline(err.message);
-      return { ok: false, synced: false, isNetworkError: true, error: err.message };
+      return {
+        ok: false,
+        synced: false,
+        isNetworkError: true,
+        isTimeout: Boolean(err.isTimeout),
+        status: err?.status || 0,
+        error: err.message,
+      };
     }
     apiSyncState.lastError = err?.message || `${fallbackLabel} gagal disimpan ke server.`;
-    return { ok: false, synced: false, isNetworkError: false, error: apiSyncState.lastError };
+    return {
+      ok: false,
+      synced: false,
+      isNetworkError: false,
+      isTimeout: false,
+      status: err?.status || 400,
+      error: apiSyncState.lastError,
+    };
   }
 }
 
@@ -439,6 +534,17 @@ export const syncCreateContent = async (createdItem, { asProposal = false } = {}
     saveWorkspaceState();
   }
   return apiRes;
+};
+
+export const syncUpdateContent = (contentId, payload) => {
+  const body = { ...(payload || {}) };
+  if (body.assignedTeam && !body.assigned_team) {
+    body.assigned_team = serializeAssignedTeamForApi(body.assignedTeam);
+    delete body.assignedTeam;
+  } else if (body.assigned_team) {
+    body.assigned_team = serializeAssignedTeamForApi(body.assigned_team);
+  }
+  return runWriteThrough(() => contentsApi.update(contentId, body), 'Perbarui konten');
 };
 
 export const syncDeleteContent = (contentId) =>
@@ -499,13 +605,15 @@ export const syncUpdateUser = (userId, { role, status }) =>
 export const syncDeleteUser = (userId) =>
   runWriteThrough(() => usersApi.remove(userId), 'Hapus anggota');
 
-export const syncUploadAssets = (files, { contentId = '', roleKey = '', project = '' } = {}) =>
+export const syncUploadAssets = (files, { contentId = '', roleKey = '', project = '', isApproved = true } = {}) =>
   runWriteThrough(() => {
     const fd = new FormData();
     Array.from(files || []).forEach(f => fd.append('files', f));
     if (contentId) fd.append('content_id', contentId);
     if (roleKey) fd.append('role_key', roleKey);
     if (project) fd.append('project_title', project);
+    fd.append('is_approved', isApproved ? '1' : '0');
+    fd.append('approval_status', isApproved ? 'approved' : 'pending_review');
     return assetsApi.upload(fd);
   }, 'Unggah aset');
 

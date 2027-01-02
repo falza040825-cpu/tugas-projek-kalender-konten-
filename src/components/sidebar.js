@@ -2,14 +2,80 @@ import {
   getCurrentUser,
   navigationItems,
   getNotificationsForRole,
-  taskItems,
   canAccessRoute,
-  isCopywriterQueueItem,
-  isEditorQueueItem,
   getUnreadChatCount,
-  ROLES,
 } from '../data/mockData.js';
+import { getTaskSidebarBadgeCount } from './tasks.js';
 import { escapeHtml } from '../utils/helpers.js';
+
+function updateSidebarItemBadgeDom(routeId, count, labelFallback) {
+  const btn = document.querySelector(`#sidebar [data-route="${routeId}"]`);
+  if (!btn) return;
+  const existingBadge = btn.querySelector('.nav-badge');
+  const existingDot = btn.querySelector('.nav-dot-badge');
+  const tooltipEl = btn.querySelector('.sidebar-tooltip');
+  const iconWrap = btn.querySelector('.nav-icon-wrap');
+
+  if (count > 0) {
+    const str = String(count);
+    if (existingBadge) {
+      existingBadge.textContent = str;
+    } else {
+      const span = document.createElement('span');
+      span.className = 'nav-badge';
+      span.setAttribute('aria-label', `${str} item`);
+      span.textContent = str;
+      if (tooltipEl) btn.insertBefore(span, tooltipEl);
+      else btn.appendChild(span);
+    }
+    if (!existingDot && iconWrap) {
+      const dot = document.createElement('span');
+      dot.className = 'nav-dot-badge';
+      dot.setAttribute('aria-label', `${str} item`);
+      iconWrap.appendChild(dot);
+    }
+    btn.title = `${labelFallback} (${str})`;
+    if (tooltipEl) tooltipEl.textContent = `${labelFallback} (${str})`;
+  } else {
+    existingBadge?.remove();
+    existingDot?.remove();
+    btn.title = labelFallback;
+    if (tooltipEl) tooltipEl.textContent = labelFallback;
+  }
+}
+
+/**
+ * Sinkronisasi ringan badge sidebar & lonceng topbar langsung di DOM tanpa full re-render.
+ */
+export function syncSidebarAndTopbarBadges() {
+  if (typeof document === 'undefined') return;
+  const user = getCurrentUser();
+  if (!user) return;
+  const role = user.role || 'Copywriter';
+
+  const unreadNotifs = getNotificationsForRole(role).filter(n => !n.read).length;
+  const unreadChat = getUnreadChatCount(user.email);
+  const pendingTasks = getTaskSidebarBadgeCount(user);
+
+  updateSidebarItemBadgeDom('Notifikasi', unreadNotifs, 'Notifikasi');
+  updateSidebarItemBadgeDom('Diskusi Tim', unreadChat, 'Diskusi Tim');
+  updateSidebarItemBadgeDom('Manajemen tugas', pendingTasks, 'Manajemen tugas');
+
+  // Sinkronkan titik merah lonceng notifikasi di Topbar
+  const topBell = document.querySelector('.topbar [data-route="Notifikasi"]');
+  if (topBell) {
+    topBell.title = `Notifikasi (${unreadNotifs} belum dibaca)`;
+    const dot = topBell.querySelector('.v7-orange-dot');
+    if (unreadNotifs > 0 && !dot) {
+      const span = document.createElement('span');
+      span.className = 'badge-dot v7-orange-dot';
+      span.setAttribute('aria-hidden', 'true');
+      topBell.appendChild(span);
+    } else if (unreadNotifs === 0 && dot) {
+      dot.remove();
+    }
+  }
+}
 
 export function renderSidebar(currentRoute, isCollapsed = false) {
   const user = getCurrentUser();
@@ -24,15 +90,7 @@ export function renderSidebar(currentRoute, isCollapsed = false) {
 
   const unreadCount = getNotificationsForRole(role).filter(n => !n.read).length;
   const unreadChatCount = getUnreadChatCount(user?.email);
-
-  let pendingTasksCount = 0;
-  if (role === ROLES.COPYWRITER) {
-    pendingTasksCount = taskItems.filter(isCopywriterQueueItem).length;
-  } else if (role === ROLES.EDITOR) {
-    pendingTasksCount = taskItems.filter(isEditorQueueItem).length;
-  } else {
-    pendingTasksCount = taskItems.filter(t => !['Siap Tayang', 'Dipublikasikan'].includes(t.status)).length;
-  }
+  const pendingTasksCount = getTaskSidebarBadgeCount(user);
 
   return `
     <aside
@@ -84,7 +142,6 @@ export function renderSidebar(currentRoute, isCollapsed = false) {
 
       <!-- Navigation Menu -->
       <div class="sidebar-scroll-area">
-        <div class="sidebar-section-label">MENU UTAMA</div>
         <nav class="nav-menu" aria-label="Menu utama">
           ${mainItems.map(item => {
             let badge = item.badge;
@@ -92,8 +149,8 @@ export function renderSidebar(currentRoute, isCollapsed = false) {
               badge = unreadCount > 0 ? String(unreadCount) : null;
             } else if (item.id === 'Diskusi Tim') {
               badge = unreadChatCount > 0 ? String(unreadChatCount) : null;
-            } else if (item.id === 'Manajemen tugas' && pendingTasksCount > 0) {
-              badge = String(pendingTasksCount);
+            } else if (item.id === 'Manajemen tugas') {
+              badge = pendingTasksCount > 0 ? String(pendingTasksCount) : null;
             }
 
             const isActive = currentRoute === item.id;

@@ -13,9 +13,7 @@ export function renderPlaceholder(routeId) {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / ${routeId.toUpperCase()}</div>
         <h1>${item.label}</h1>
-        <p>Area halaman operasional sesuai kontrak kerja SOT.</p>
       </div>
       <button class="btn-secondary" data-route="Overview">
         ← Kembali ke Overview

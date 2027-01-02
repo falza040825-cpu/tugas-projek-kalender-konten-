@@ -11,6 +11,7 @@ import {
   taskItems,
   teamMembers,
   getCurrentUser,
+  getTodayIsoLocal,
   getRolePermissions,
   isItemAssignedToRoleOrUser,
   getSyncedPipelineStatus,
@@ -19,9 +20,43 @@ import {
   updateContentByKetua,
 } from '../data/mockData.js';
 import { openNewContentModal, openContentWorkflowModal } from './contentModal.js';
+import {
+  renderMonthYearPicker,
+  attachMonthYearPicker,
+  getCurrentMonthKeyRealtime,
+  formatMonthKeyLabelId,
+  extractMonthKeyFromItem,
+  getSortableTimestampFromItem,
+} from './monthYearPicker.js';
 import { escapeHtml, formatShortDateId, isValidHttpUrl, normalizePlatformClass } from '../utils/helpers.js';
 
+function isTaskItemCompleted(item, role) {
+  const synced = getSyncedPipelineStatus(item);
+  if (['Siap Tayang', 'Dipublikasikan'].includes(item.status) || ['Siap Tayang', 'Dipublikasikan'].includes(synced)) {
+    return true;
+  }
+  if (role !== ROLES.KETUA_TIM) {
+    return getMemberSimpleStatus(item, role).label === 'Selesai';
+  }
+  return false;
+}
+
+function sortTaskItems(items, role) {
+  return [...items].sort((a, b) => {
+    const doneA = isTaskItemCompleted(a, role) ? 1 : 0;
+    const doneB = isTaskItemCompleted(b, role) ? 1 : 0;
+    if (doneA !== doneB) return doneA - doneB;
+
+    const dateA = getSortableTimestampFromItem(a);
+    const dateB = getSortableTimestampFromItem(b);
+    if (dateA !== dateB) return dateA - dateB;
+
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+}
+
 let taskState = {
+  filterMonth: getCurrentMonthKeyRealtime(),
   filterStatus: 'Semua',
   filterPriority: 'Semua',
   filterAssignee: 'Semua',
@@ -36,20 +71,39 @@ function getRoleBaseItems(role) {
   return taskItems.filter(item => isItemAssignedToRoleOrUser(item, user || { role }));
 }
 
+function filterItemsBySelectedMonth(items) {
+  if (!taskState.filterMonth || taskState.filterMonth === 'Semua') return items;
+  return items.filter(item => extractMonthKeyFromItem(item) === taskState.filterMonth);
+}
+
+/**
+ * Mengembalikan jumlah badge sidebar "Manajemen tugas" yang sinkron dengan bulan yang sedang aktif/dipilih
+ * serta peran pengguna (hanya menghitung tugas yang belum selesai pada bulan aktif tersebut).
+ */
+export function getTaskSidebarBadgeCount(user = null) {
+  const activeUser = user || getCurrentUser();
+  const role = activeUser?.role || ROLES.COPYWRITER;
+  const roleScoped = role === ROLES.KETUA_TIM
+    ? taskItems
+    : taskItems.filter(item => isItemAssignedToRoleOrUser(item, activeUser || { role }));
+  const monthScoped = filterItemsBySelectedMonth(roleScoped);
+  return monthScoped.filter(item => !isTaskItemCompleted(item, role)).length;
+}
+
 function getAvailableStatusFilters(role) {
   if (role === ROLES.KETUA_TIM) return ['Semua', ...WORKFLOW_STATUSES];
   return ['Semua', ...MEMBER_SIMPLE_STATUSES];
 }
 
 function applyTaskFilters(role) {
-  const base = getRoleBaseItems(role);
+  const base = filterItemsBySelectedMonth(getRoleBaseItems(role));
   const validStatuses = getAvailableStatusFilters(role);
   const effectiveStatus = validStatuses.includes(taskState.filterStatus)
     ? taskState.filterStatus
     : validStatuses[0];
   const isKetua = role === ROLES.KETUA_TIM;
 
-  return base.filter(item => {
+  const filtered = base.filter(item => {
     let okS = true;
     if (effectiveStatus !== 'Semua') {
       if (isKetua) {
@@ -66,6 +120,8 @@ function applyTaskFilters(role) {
       (item.notes || '').toLowerCase().includes(taskState.searchQuery);
     return okS && okP && okA && okQ;
   });
+
+  return sortTaskItems(filtered, role);
 }
 
 function activeFilterCount(role) {
@@ -75,6 +131,7 @@ function activeFilterCount(role) {
     : validStatuses[0];
 
   return [
+    taskState.filterMonth !== getCurrentMonthKeyRealtime(),
     effectiveStatus !== 'Semua',
     taskState.filterPriority !== 'Semua',
     role === ROLES.KETUA_TIM && taskState.filterAssignee !== 'Semua',
@@ -144,17 +201,17 @@ function renderTaskTable(items, role) {
           <span>AKSI</span>
         </div>
       ${items.map(item => {
-        const isKetua = role === ROLES.KETUA_TIM;
-        const actionLabel = role === ROLES.COPYWRITER
-          ? 'Tulis Naskah'
-          : role === ROLES.EDITOR
-            ? 'Proses Edit'
-            : (item.status === 'Menunggu Review' ? 'Review & Approve' : 'Kelola');
-        const btnClass = (item.status === 'Menunggu Review' && isKetua) || role !== ROLES.KETUA_TIM
-          ? 'btn-primary'
-          : 'btn-secondary';
+    const isKetua = role === ROLES.KETUA_TIM;
+    const actionLabel = role === ROLES.COPYWRITER
+      ? 'Tulis Naskah'
+      : role === ROLES.EDITOR
+        ? 'Proses Edit'
+        : (item.status === 'Menunggu Review' ? 'Review & Approve' : 'Kelola');
+    const btnClass = (item.status === 'Menunggu Review' && isKetua) || role !== ROLES.KETUA_TIM
+      ? 'btn-primary'
+      : 'btn-secondary';
 
-        return `
+    return `
         <div class="task-row full-task-row ${item.isOverdue ? 'row-overdue' : ''}">
           <div class="task-name">
             <span class="task-check ${item.isOverdue ? 'overdue' : ''}" aria-hidden="true">${item.isOverdue ? '!' : '✓'}</span>
@@ -181,24 +238,28 @@ function renderTaskTable(items, role) {
             ${isKetua ? `
               <span class="status-pill ${item.statusClass}" title="Status otomatis mengikuti posisi di Alur Produksi">${escapeHtml(getSyncedPipelineStatus(item))}</span>
             ` : (() => {
-              const simple = getMemberSimpleStatus(item, role);
-              return `<span class="status-pill ${simple.cssClass}" title="Status otomatis mengikuti progres Alur Produksi">${escapeHtml(simple.label)}</span>`;
-            })()}
+        const simple = getMemberSimpleStatus(item, role);
+        return `<span class="status-pill ${simple.cssClass}" title="Status otomatis mengikuti progres Alur Produksi">${escapeHtml(simple.label)}</span>`;
+      })()}
           </div>
           <div class="task-col-action">
-            <button
-              type="button"
-              class="${btnClass} task-detail-btn"
-              style="padding:6px 11px;font-size:11px;"
-              data-task-id="${escapeHtml(item.id)}"
-              aria-label="${escapeHtml(actionLabel)} ${escapeHtml(item.title)}"
-            >
-              ${escapeHtml(actionLabel)}
-            </button>
+            ${isTaskItemCompleted(item, role) ? `
+              <span class="task-done-locked-label" aria-label="Tugas selesai">✓ Selesai</span>
+            ` : `
+              <button
+                type="button"
+                class="${btnClass} task-detail-btn"
+                style="padding:6px 11px;font-size:11px;"
+                data-task-id="${escapeHtml(item.id)}"
+                aria-label="${escapeHtml(actionLabel)} ${escapeHtml(item.title)}"
+              >
+                ${escapeHtml(actionLabel)}
+              </button>
+            `}
           </div>
         </div>
       `;
-      }).join('')}
+  }).join('')}
       </div>
     </div>
   `;
@@ -209,7 +270,11 @@ function filterSelect(id, values, active, label) {
     <div class="filter-select-group">
       <label class="filter-label" for="${id}">${label}</label>
       <select class="task-filter-select" id="${id}" data-filter-id="${id}">
-        ${values.map(v => `<option value="${escapeHtml(v)}" ${v === active ? 'selected' : ''}>${escapeHtml(v)}</option>`).join('')}
+        ${values.map(v => {
+    const optVal = typeof v === 'object' ? v.value : v;
+    const optLabel = typeof v === 'object' ? v.label : v;
+    return `<option value="${escapeHtml(optVal)}" ${optVal === active ? 'selected' : ''}>${escapeHtml(optLabel)}</option>`;
+  }).join('')}
       </select>
     </div>
   `;
@@ -247,7 +312,7 @@ function renderTaskStats(role, baseItems) {
     `;
   }
 
-  const summary = getKetuaProgressSummary(taskItems);
+  const summary = getKetuaProgressSummary(baseItems);
   return `
     <div class="pip-stats" id="task-stats-bar" style="margin-bottom:14px;flex-wrap:wrap;gap:12px;">
       <div class="pip-stat-item">
@@ -288,23 +353,18 @@ export function renderTasks() {
   const user = getCurrentUser();
   const role = user?.role || ROLES.COPYWRITER;
   const perms = getRolePermissions(role);
-  const baseItems = getRoleBaseItems(role);
+  const allRoleItems = getRoleBaseItems(role);
+  const baseItems = filterItemsBySelectedMonth(allRoleItems);
   const filtered = applyTaskFilters(role);
   const activeCount = activeFilterCount(role);
   const statusOptions = getAvailableStatusFilters(role);
   const activeStatus = statusOptions.includes(taskState.filterStatus) ? taskState.filterStatus : statusOptions[0];
   const assigneesList = ['Semua', ...teamMembers.map(m => m.name)];
-
-  const subtitle = role === ROLES.COPYWRITER
-    ? 'Daftar khusus tugas konten yang membutuhkan script & caption (Copywriter)'
-    : role === ROLES.EDITOR
-      ? 'Daftar khusus tugas berstatus "Siap Edit" lengkap dengan raw footage Google Drive & naskah Copywriter'
-      : 'Kelola seluruh konten, penugasan Copywriter/Editor, serta review & approval hasil akhir';
+  const activeMonthLabel = formatMonthKeyLabelId(taskState.filterMonth);
 
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / MANAJEMEN TUGAS</div>
         <h1>${role === ROLES.COPYWRITER ? 'Antrean Naskah Copywriter' : role === ROLES.EDITOR ? 'Antrean Siap Edit (Editor)' : 'Manajemen Tugas & Approval'}</h1>
       </div>
       ${perms.canCreateContent ? `
@@ -317,7 +377,7 @@ export function renderTasks() {
     ${renderTaskStats(role, baseItems)}
 
     <!-- Filter & Search -->
-    <div class="panel" style="margin-bottom:20px; padding: 16px 20px;">
+    <div class="panel filter-panel-elevated" style="margin-bottom:20px; padding: 16px 20px;">
       <div class="task-filter-bar">
         <div class="task-search-wrap">
           <span class="search-icon" aria-hidden="true">🔍</span>
@@ -330,6 +390,7 @@ export function renderTasks() {
             aria-label="Cari tugas"
           />
         </div>
+        ${renderMonthYearPicker({ id: 'tf-month-picker', label: 'Bulan', selectedMonth: taskState.filterMonth, align: 'left' })}
         ${filterSelect('tf-status', statusOptions, activeStatus, 'Status')}
         ${filterSelect('tf-priority', PRIORITIES, taskState.filterPriority, 'Prioritas')}
         ${role === ROLES.KETUA_TIM ? filterSelect('tf-assignee', assigneesList, taskState.filterAssignee, 'Penanggungjawab') : ''}
@@ -338,7 +399,7 @@ export function renderTasks() {
         </span>
       </div>
       <div id="task-count-info" style="font-size:11px;color:var(--color-ink-muted);margin-top:10px;">
-        Menampilkan ${filtered.length} dari ${baseItems.length} item pada antrean ${escapeHtml(role)}
+        Menampilkan ${filtered.length} dari ${baseItems.length} item (${escapeHtml(activeMonthLabel)})
       </div>
     </div>
 
@@ -362,20 +423,21 @@ function attachTaskRowEvents(renderApp, showToast, role) {
 }
 
 function updateTaskListOnly(renderApp, showToast, role) {
-  const baseItems = getRoleBaseItems(role);
+  const baseItems = filterItemsBySelectedMonth(getRoleBaseItems(role));
   const filtered = applyTaskFilters(role);
   const panelEl = document.querySelector('#task-list-panel');
   const countEl = document.querySelector('#task-count-info');
   const clearWrap = document.querySelector('#task-clear-wrap');
 
   if (panelEl) panelEl.innerHTML = renderTaskTable(filtered, role);
-  if (countEl) countEl.textContent = `Menampilkan ${filtered.length} dari ${baseItems.length} item pada antrean ${role}`;
+  if (countEl) countEl.textContent = `Menampilkan ${filtered.length} dari ${baseItems.length} item (${formatMonthKeyLabelId(taskState.filterMonth)})`;
   if (clearWrap) {
     const activeCount = activeFilterCount(role);
     clearWrap.innerHTML = activeCount > 0
       ? `<button type="button" class="btn-secondary" id="task-clear-filters">Hapus filter</button>`
       : '';
     document.querySelector('#task-clear-filters')?.addEventListener('click', () => {
+      taskState.filterMonth = getCurrentMonthKeyRealtime();
       taskState.filterStatus = 'Semua';
       taskState.filterPriority = 'Semua';
       taskState.filterAssignee = 'Semua';
@@ -391,6 +453,15 @@ export function attachTaskEvents(renderApp, showToast) {
 
   document.querySelector('#btn-task-new')?.addEventListener('click', () => {
     openNewContentModal(renderApp, showToast);
+  });
+
+  attachMonthYearPicker({
+    id: 'tf-month-picker',
+    selectedMonth: taskState.filterMonth,
+    onChange: (nextMonth) => {
+      taskState.filterMonth = nextMonth || 'Semua';
+      renderApp();
+    },
   });
 
   document.querySelectorAll('.task-filter-select').forEach(sel => {
@@ -410,6 +481,7 @@ export function attachTaskEvents(renderApp, showToast) {
   });
 
   document.querySelector('#task-clear-filters')?.addEventListener('click', () => {
+    taskState.filterMonth = getCurrentMonthKeyRealtime();
     taskState.filterStatus = 'Semua';
     taskState.filterPriority = 'Semua';
     taskState.filterAssignee = 'Semua';

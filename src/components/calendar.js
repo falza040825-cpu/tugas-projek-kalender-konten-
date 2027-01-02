@@ -206,7 +206,7 @@ function renderMonthly(items, role) {
       <div style="text-align:center;">
         <strong>${monthName}</strong>
         <div style="font-size:10.5px;color:var(--color-ink-muted);font-weight:500;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:2px;">
-          <span>Klik kotak tanggal untuk detail jadwal · Hari ini: ${escapeHtml(formatTodayIndonesianLabel())}</span>
+          <span>Hari ini: ${escapeHtml(formatTodayIndonesianLabel())}</span>
           <button type="button" class="btn-secondary" id="cal-today" style="padding:2px 8px;font-size:10px;height:auto;border-radius:999px;">Hari Ini</button>
         </div>
       </div>
@@ -472,7 +472,6 @@ export function renderCalendar() {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">WORKSPACE / KALENDER KONTEN</div>
         <h1>Kalender Konten</h1>
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
@@ -518,11 +517,6 @@ export function renderCalendar() {
       <div class="panel-head">
         <div>
           <h2>Daftar Konten Terjadwal — ${escapeHtml(monthLabel)} (${escapeHtml(role)})</h2>
-          <p>
-            ${isKetua
-              ? 'Menampilkan seluruh jadwal 1 bulan urut dari tanggal tayang terdekat. Status otomatis sinkron dengan Alur Produksi.'
-              : `Hanya menampilkan konten untuk peran <strong>${escapeHtml(role)}</strong> dengan 4 status ringkas (Belum Dikerjakan, Diproses, Menunggu ACC, Selesai).`}
-          </p>
         </div>
         <span class="demo-badge">${monthlyTableItems.length} ITEM</span>
       </div>

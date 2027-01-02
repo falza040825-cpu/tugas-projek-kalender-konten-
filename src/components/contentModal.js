@@ -39,6 +39,7 @@ import {
   undoKetuaStage,
   publishContentWithLiveLink,
   updateContentByKetua,
+  updateContentFull,
 } from '../data/mockData.js';
 import {
   saveMediaFile,
@@ -49,12 +50,19 @@ import {
   formatFileSize,
 } from '../utils/mediaDb.js';
 import {
+  resolveBestMediaPreviewUrl,
+  downloadAssetToDevice,
+  downloadMultipleAssetsSequentially,
+} from '../utils/assetBlobLoader.js';
+import {
   escapeHtml,
   isValidHttpUrl,
   normalizePlatformClass,
 } from '../utils/helpers.js';
 import {
+  syncWorkspaceFromBackend,
   syncCreateContent,
+  syncUpdateContent,
   syncDeleteContent,
   syncApproveProposal,
   syncRejectProposal,
@@ -77,7 +85,7 @@ function copyToClipboard(text, showToast, label = 'Tautan') {
   if (!text) return;
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     navigator.clipboard.writeText(text).then(
-      () => showToast(`${label} disalin ke clipboard (simulasi lokal).`),
+      () => showToast(`${label} disalin ke clipboard.`),
       () => showToast(`${label} siap disalin: ${text}`)
     );
   } else {
@@ -139,8 +147,7 @@ export function openDeleteContentConfirmModal(itemId, renderApp, showToast, onAf
     <div class="modal-backdrop" id="delete-content-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-content-title">
       <div class="panel modal-card" style="width:min(440px,100%);">
         <button type="button" class="modal-close-btn" id="close-del-content" aria-label="Tutup konfirmasi hapus">✕</button>
-        <span class="eyebrow" style="color:#FCA5A5;">KONFIRMASI HAPUS KONTEN</span>
-        <h2 id="delete-content-title" style="font-size:19px;margin:6px 0 8px;">Hapus Konten Ini?</h2>
+        <h2 id="delete-content-title" style="font-size:19px;margin:0 0 8px;">Hapus Konten Ini?</h2>
         <p style="font-size:12.5px;color:var(--color-ink-secondary);line-height:1.55;margin-bottom:14px;">
           Yakin ingin menghapus konten ini dari kalender dan alur produksi?
         </p>
@@ -228,13 +235,7 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '') {
     <div class="modal-backdrop" id="content-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="content-modal-title">
       <div class="panel modal-card nc-modal-card" style="width:min(640px,100%);">
         <button type="button" class="modal-close-btn" id="close-modal" aria-label="Tutup modal">✕</button>
-        <span class="eyebrow">${isKetua ? 'KETUA TIM · KARTU IDE & PENUGASAN' : `${escapeHtml(user.role.toUpperCase())} · PENGAJUAN JADWAL KONTEN`}</span>
-        <h2 id="content-modal-title" style="font-size: 20px; margin: 6px 0 6px;">Buat Konten / Tugas Baru</h2>
-        <p style="font-size: 12px; color: var(--color-ink-secondary); margin-bottom: 16px;">
-          ${isKetua
-            ? 'Tahap awal ditentukan otomatis berdasarkan kombinasi tim yang dicentang dan langsung masuk Kalender & Alur Produksi.'
-            : 'Jadwal yang Anda buat akan masuk ke Kalender berstatus <strong>Menunggu ACC Ketua</strong> hingga disetujui Ketua Tim.'}
-        </p>
+        <h2 id="content-modal-title" style="font-size: 20px; margin: 0 0 14px;">Buat Konten / Tugas Baru</h2>
 
         <form id="demo-content-form" novalidate style="display: flex; flex-direction: column; gap: 14px;">
           <!-- Judul / Tema -->
@@ -273,8 +274,7 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '') {
           <div class="nc-team-section">
             <div class="nc-team-section-head">
               <div>
-                <span class="form-label" style="margin-bottom:2px;">Tim yang Bertugas *</span>
-                <small class="nc-team-sub">Centang divisi yang terlibat dan pilih personelnya. Warna indikator menyesuaikan pilihan Anda.</small>
+                <span class="form-label" style="margin-bottom:0;">Tim yang Bertugas *</span>
               </div>
             </div>
 
@@ -587,13 +587,14 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '') {
     if (e.target.id === 'content-modal-backdrop') closeModal();
   });
 
-  document.querySelector('#demo-content-form')?.addEventListener('submit', (e) => {
+  document.querySelector('#demo-content-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const titleEl = document.querySelector('#nc-title');
     const titleErr = document.querySelector('#nc-title-error');
     const dateErr = document.querySelector('#nc-date-error');
     const urlErr = document.querySelector('#nc-url-error');
     const teamErr = document.querySelector('#nc-team-error');
+    const submitBtn = document.querySelector('#demo-content-form button[type="submit"]');
 
     const title = titleEl?.value.trim() || '';
     const platform = (platformSelect?.value && platformSelect.value !== '__add_platform__')
@@ -602,8 +603,8 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '') {
     const category = (categorySelect?.value && categorySelect.value !== '__add_category__')
       ? categorySelect.value
       : lastValidCategory;
-    const prodDate = document.querySelector('#nc-prod-date')?.value || getTodayIsoLocal();
-    const pubDate = document.querySelector('#nc-pub-date')?.value || '';
+    const prodDate = String(document.querySelector('#nc-prod-date')?.value || getTodayIsoLocal()).trim().slice(0, 10);
+    const pubDate = String(document.querySelector('#nc-pub-date')?.value || '').trim().slice(0, 10);
     const priority = document.querySelector('#nc-priority')?.value || 'Normal';
     const inspirationUrl = document.querySelector('#nc-inspiration-url')?.value.trim() || '';
     const notes = document.querySelector('#nc-notes')?.value.trim() || '';
@@ -650,6 +651,12 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '') {
 
     if (hasError) return;
 
+    const origBtnLabel = submitBtn?.textContent || '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Menyimpan...';
+    }
+
     const created = createContentItem({
       title,
       platform,
@@ -666,18 +673,29 @@ export function openNewContentModal(renderApp, showToast, defaultDate = '') {
       asProposal: !isKetua,
     });
 
-    closeModal();
-    syncCreateContent(created, { asProposal: !isKetua }).then((apiRes) => {
+    try {
+      const apiRes = await syncCreateContent(created, { asProposal: !isKetua });
+      closeModal();
       if (!apiRes.ok && !apiRes.isNetworkError) {
         showToast(`Tersimpan lokal, tetapi gagal sinkron ke server: ${apiRes.error}`);
+      } else if (isKetua) {
+        showToast(`"${created.title}" berhasil dijadwalkan (${created.status}) dan sinkron ke Manajemen Tugas & Alur Produksi.`);
+      } else {
+        showToast(`Usulan "${created.title}" berhasil diajukan (Menunggu ACC Ketua).`);
       }
-    });
-    if (isKetua) {
-      showToast(`"${created.title}" berhasil dijadwalkan (${created.status}) dan sinkron ke Alur Produksi.`);
-    } else {
-      showToast(`Usulan "${created.title}" berhasil diajukan (Menunggu ACC Ketua).`);
+      renderApp();
+
+      if (apiRes.synced) {
+        const refreshed = await syncWorkspaceFromBackend();
+        if (refreshed?.ok) renderApp();
+      }
+    } catch (err) {
+      if (submitBtn && submitBtn.isConnected) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origBtnLabel;
+      }
+      showToast(`Gagal menyimpan konten: ${err?.message || 'Terjadi kesalahan.'}`);
     }
-    renderApp();
   });
 }
 
@@ -821,6 +839,9 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
             Status Saat Ini: <strong>${escapeHtml(currentStageLabel)}</strong>
           </span>
           <div class="cal-detail-foot-actions">
+            <button type="button" class="btn-secondary cal-edit-item-btn" data-edit-content="${escapeHtml(item.id)}" aria-label="Edit konten ${escapeHtml(item.title)}">
+              <span aria-hidden="true">✏️</span> Edit
+            </button>
             <button type="button" class="btn-delete-soft cal-del-item-btn" data-delete-content="${escapeHtml(item.id)}" aria-label="Hapus konten ${escapeHtml(item.title)}">
               <span aria-hidden="true">🗑</span> Hapus
             </button>
@@ -894,12 +915,11 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
         <button type="button" class="modal-close-btn" id="close-date-modal" aria-label="Tutup modal detail tanggal">✕</button>
         <div class="cal-date-modal-head">
           <div>
-            <span class="eyebrow">DETAIL JADWAL KALENDER · ${escapeHtml(user.role.toUpperCase())}</span>
-            <h2 id="date-detail-title" style="font-size:20px;margin:4px 0 4px;">${escapeHtml(niceDate)}</h2>
+            <h2 id="date-detail-title" style="font-size:20px;margin:0 0 4px;">${escapeHtml(niceDate)}</h2>
             <p style="font-size:12px;color:var(--color-ink-secondary);margin:0;">
               ${dayItems.length > 0
-                ? `${dayItems.length} konten terjadwal pada tanggal ini.`
-                : 'Belum ada jadwal konten pada tanggal ini.'}
+                ? `${dayItems.length} konten terjadwal`
+                : 'Belum ada jadwal konten'}
             </p>
           </div>
           <button type="button" class="btn-primary" id="btn-date-add-new" style="height:36px;font-size:12px;">
@@ -965,6 +985,17 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
     });
   });
 
+  // Edit Konten dari Modal Detail Tanggal (Pre-filled, bisa ubah/hapus divisi & personel)
+  document.querySelectorAll('[data-edit-content]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.editContent;
+      closeModal();
+      openEditContentModal(id, renderApp, showToast, (updatedDate) => {
+        openDateScheduleModal(updatedDate || dateStr, renderApp, showToast);
+      });
+    });
+  });
+
   // Hapus Konten dari Modal Detail Tanggal
   document.querySelectorAll('[data-delete-content]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -993,7 +1024,272 @@ export function openDateScheduleModal(dateStr, renderApp, showToast) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 3. Modal Ruang Kerja & Review 5 Peran (Estafet Fleksibel, IndexedDB, CapCut, Recall, Publikasi)
+// 2b. Modal Edit Konten (Pre-filled dari Detail Tanggal Kalender — Ubah/Hapus Divisi & Personel)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export function openEditContentModal(itemId, renderApp, showToast, onAfterEdit = null) {
+  const modalContainer = document.querySelector('#modal-container');
+  const item = contentItems.find(c => c.id === itemId);
+  if (!modalContainer || !item) return;
+
+  const briefVal = String(item.brief_arahan ?? item.notes ?? '').trim();
+
+  modalContainer.innerHTML = `
+    <div class="modal-backdrop" id="edit-content-backdrop" role="dialog" aria-modal="true" aria-labelledby="edit-content-title">
+      <div class="panel modal-card nc-modal-card" style="width:min(640px,100%);">
+        <button type="button" class="modal-close-btn" id="close-edit-content" aria-label="Tutup modal edit">✕</button>
+        <h2 id="edit-content-title" style="font-size:20px;margin:0 0 14px;">Edit Jadwal Konten</h2>
+
+        <form id="edit-content-form" novalidate style="display:flex;flex-direction:column;gap:14px;">
+          <div>
+            <label class="form-label" for="ec-title">Tema / Judul Konten *</label>
+            <input id="ec-title" class="form-control" value="${escapeHtml(item.title)}" />
+            <div id="ec-title-error" class="form-error" role="alert" style="display:none;"></div>
+          </div>
+
+          <div class="form-grid-2">
+            <div>
+              <label class="form-label" for="ec-platform">Platform</label>
+              <select id="ec-platform" class="form-control">
+                ${renderPlatformOptions(item.platform)}
+              </select>
+            </div>
+            <div>
+              <label class="form-label" for="ec-category">Kategori</label>
+              <select id="ec-category" class="form-control">
+                ${renderCategoryOptions(item.category)}
+              </select>
+            </div>
+          </div>
+
+          <div class="nc-team-section">
+            <div class="nc-team-section-head">
+              <div>
+                <span class="form-label" style="margin-bottom:0;">Tim yang Bertugas *</span>
+              </div>
+            </div>
+            <div class="nc-team-rows">
+              ${TEAM_ROLE_DEFS.map(def => {
+                const slot = item.assignedTeam?.[def.key] || {};
+                const checked = Boolean(slot.enabled);
+                return `
+                  <div class="nc-team-row-wrap" data-ec-team-wrap="${def.key}">
+                    <div class="nc-team-row ${checked ? 'is-checked' : ''}">
+                      <label class="nc-team-toggle" for="ec-check-${def.key}">
+                        <input
+                          type="checkbox"
+                          id="ec-check-${def.key}"
+                          class="nc-team-checkbox"
+                          data-ec-check="${def.key}"
+                          ${checked ? 'checked' : ''}
+                        />
+                        <span class="nc-role-dot" style="background:${def.color};box-shadow:0 0 10px ${def.color}66;" aria-hidden="true"></span>
+                        <span class="nc-role-text">
+                          <strong>${escapeHtml(def.label)}</strong>
+                          <small>${escapeHtml(def.colorName)}</small>
+                        </span>
+                      </label>
+                      <select
+                        id="ec-person-${def.key}"
+                        class="form-control nc-person-select"
+                        data-ec-person="${def.key}"
+                        ${checked ? '' : 'disabled'}
+                        aria-label="Pilih personel ${escapeHtml(def.label)}"
+                      >
+                        ${renderRolePeopleOptions(def.key, slot.assignee || '')}
+                      </select>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+            <div id="ec-team-error" class="form-error" role="alert" style="display:none;margin-top:6px;"></div>
+          </div>
+
+          <div class="form-grid-3">
+            <div>
+              <label class="form-label" for="ec-prod-date">Tanggal Produksi</label>
+              <input id="ec-prod-date" type="date" class="form-control" value="${escapeHtml(item.prodDate || item.pubDate)}" />
+            </div>
+            <div>
+              <label class="form-label" for="ec-pub-date">Tanggal Publikasi (Deadline) *</label>
+              <input id="ec-pub-date" type="date" class="form-control" value="${escapeHtml(item.pubDate || item.deadline)}" />
+              <div id="ec-date-error" class="form-error" role="alert" style="display:none;"></div>
+            </div>
+            <div>
+              <label class="form-label" for="ec-priority">Prioritas</label>
+              <select id="ec-priority" class="form-control">
+                <option value="Normal" ${item.priority === 'Normal' ? 'selected' : ''}>Normal</option>
+                <option value="Tinggi" ${item.priority === 'Tinggi' ? 'selected' : ''}>Tinggi</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label" for="ec-inspiration-url">Tautan Inspirasi / Referensi Konten (opsional)</label>
+            <input id="ec-inspiration-url" type="url" class="form-control" value="${escapeHtml(item.inspirationUrl || '')}" placeholder="https://www.instagram.com/reel/..." />
+            <div id="ec-url-error" class="form-error" role="alert" style="display:none;"></div>
+          </div>
+
+          <div>
+            <label class="form-label" for="ec-notes">Brief / Arahan Konten</label>
+            <textarea id="ec-notes" class="form-control form-textarea" rows="3">${escapeHtml(briefVal)}</textarea>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn-secondary" id="cancel-edit-content">Batal</button>
+            <button type="submit" class="btn-primary" id="btn-save-edit-content">Simpan Perubahan</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+
+  TEAM_ROLE_DEFS.forEach(def => {
+    const cb = document.querySelector(`[data-ec-check="${def.key}"]`);
+    const sel = document.querySelector(`[data-ec-person="${def.key}"]`);
+    const rowEl = document.querySelector(`[data-ec-team-wrap="${def.key}"] .nc-team-row`);
+    cb?.addEventListener('change', () => {
+      const checked = Boolean(cb.checked);
+      if (sel) sel.disabled = !checked;
+      rowEl?.classList.toggle('is-checked', checked);
+    });
+  });
+
+  const onKeyDown = (e) => { if (e.key === 'Escape') close(); };
+  const close = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    modalContainer.innerHTML = '';
+  };
+
+  document.addEventListener('keydown', onKeyDown);
+  document.querySelector('#close-edit-content')?.addEventListener('click', close);
+  document.querySelector('#cancel-edit-content')?.addEventListener('click', close);
+  document.querySelector('#edit-content-backdrop')?.addEventListener('click', (e) => {
+    if (e.target.id === 'edit-content-backdrop') close();
+  });
+
+  document.querySelector('#edit-content-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const titleEl = document.querySelector('#ec-title');
+    const titleErr = document.querySelector('#ec-title-error');
+    const teamErr = document.querySelector('#ec-team-error');
+    const dateErr = document.querySelector('#ec-date-error');
+    const urlErr = document.querySelector('#ec-url-error');
+    const saveBtn = document.querySelector('#btn-save-edit-content');
+
+    const title = titleEl?.value.trim() || '';
+    const platform = document.querySelector('#ec-platform')?.value || item.platform;
+    const category = document.querySelector('#ec-category')?.value || item.category;
+    const prodDate = String(document.querySelector('#ec-prod-date')?.value || item.prodDate).trim().slice(0, 10);
+    const pubDate = String(document.querySelector('#ec-pub-date')?.value || '').trim().slice(0, 10);
+    const priority = document.querySelector('#ec-priority')?.value || item.priority;
+    const inspirationUrl = document.querySelector('#ec-inspiration-url')?.value.trim() || '';
+    const notes = document.querySelector('#ec-notes')?.value.trim() || '';
+
+    const nextTeam = {};
+    TEAM_ROLE_DEFS.forEach(def => {
+      const checked = Boolean(document.querySelector(`[data-ec-check="${def.key}"]`)?.checked);
+      const personVal = document.querySelector(`[data-ec-person="${def.key}"]`)?.value || '';
+      const cleanPerson = personVal === '__add_person__' ? (getPeopleForRoleKey(def.key)[0] || def.label) : personVal;
+      nextTeam[def.key] = {
+        enabled: checked,
+        assignee: checked ? cleanPerson : '',
+      };
+    });
+
+    const hasAnyTeam = TEAM_ROLE_DEFS.some(d => nextTeam[d.key]?.enabled);
+    let hasError = false;
+
+    if (!title) {
+      if (titleErr) { titleErr.textContent = 'Tema / judul konten wajib diisi.'; titleErr.style.display = 'block'; }
+      hasError = true;
+    } else if (titleErr) { titleErr.style.display = 'none'; }
+
+    if (!hasAnyTeam) {
+      if (teamErr) { teamErr.textContent = 'Centang minimal satu divisi yang bertugas.'; teamErr.style.display = 'block'; }
+      hasError = true;
+    } else if (teamErr) { teamErr.style.display = 'none'; }
+
+    if (!pubDate) {
+      if (dateErr) { dateErr.textContent = 'Tanggal publikasi wajib dipilih.'; dateErr.style.display = 'block'; }
+      hasError = true;
+    } else if (dateErr) { dateErr.style.display = 'none'; }
+
+    if (inspirationUrl && !isValidHttpUrl(inspirationUrl)) {
+      if (urlErr) { urlErr.textContent = 'Tautan inspirasi harus diawali https:// atau http://.'; urlErr.style.display = 'block'; }
+      hasError = true;
+    } else if (urlErr) { urlErr.style.display = 'none'; }
+
+    if (hasError) return;
+
+    const origLabel = saveBtn?.textContent || 'Simpan Perubahan';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Menyimpan...';
+    }
+
+    const res = updateContentFull({
+      id: item.id,
+      title,
+      platform: platform === '__add_platform__' ? item.platform : platform,
+      category: category === '__add_category__' ? item.category : category,
+      prodDate,
+      pubDate,
+      priority,
+      inspirationUrl,
+      notes,
+      assignedTeam: nextTeam,
+    });
+
+    if (!res.ok) {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = origLabel; }
+      showToast(res.error || 'Gagal menyimpan perubahan konten.');
+      return;
+    }
+
+    try {
+      const apiRes = await syncUpdateContent(item.id, {
+        title: res.item.title,
+        platform_name: res.item.platform,
+        category_name: res.item.category,
+        workflow_status: res.item.status,
+        prod_date: res.item.prodDate,
+        pub_date: res.item.pubDate,
+        deadline_date: res.item.pubDate,
+        priority_level: res.item.priority,
+        inspiration_url: res.item.inspirationUrl,
+        brief_arahan: res.item.brief_arahan,
+        assigned_team: res.item.assignedTeam,
+      });
+
+      close();
+      if (!apiRes.ok && !apiRes.isNetworkError) {
+        showToast(`Perubahan disimpan lokal, namun gagal sinkron ke server: ${apiRes.error}`);
+      } else {
+        showToast(`Jadwal "${res.item.title}" berhasil diperbarui dan disinkronkan ke Tugas & Alur Produksi.`);
+      }
+      renderApp();
+
+      if (apiRes.synced) {
+        const refreshed = await syncWorkspaceFromBackend();
+        if (refreshed?.ok) renderApp();
+      }
+      if (typeof onAfterEdit === 'function') {
+        onAfterEdit(res.item.pubDate);
+      }
+    } catch (err) {
+      if (saveBtn && saveBtn.isConnected) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origLabel;
+      }
+      showToast(`Gagal memperbarui konten: ${err?.message || 'Error'}`);
+    }
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 3. Modal Ruang Kerja & Review 5 Peran (Estafet Fleksibel, IndexedDB, CapCut, Desain, Recall, Publikasi)
 // ─────────────────────────────────────────────────────────────────────────────
 
 function openImageLightbox(src, title = 'Pratinjau Gambar') {
@@ -1038,41 +1334,65 @@ function hydrateInlineMediaPreviews(containerEl) {
   if (!containerEl) return;
   containerEl.querySelectorAll('[data-preview-media-id]').forEach(async (el) => {
     const mediaId = el.dataset.previewMediaId;
+    const downloadUrl = el.dataset.previewDownloadUrl || '';
     const category = el.dataset.previewCategory || 'Video';
     const name = el.dataset.previewName || 'Media';
     const sizeLabel = el.dataset.previewSize || '';
     if (!mediaId) return;
 
-    const url = await getMediaObjectUrl(mediaId);
-    if (!url) {
-      el.innerHTML = `<div class="wf-muted-hint">📎 ${escapeHtml(name)} (file tersimpan di sesi IndexedDB)</div>`;
+    const res = await resolveBestMediaPreviewUrl({ id: mediaId, mediaId, downloadUrl });
+    if (!el.isConnected) return;
+    if (!res.ok || !res.url) {
+      el.innerHTML = `<div class="wf-muted-hint">⚠️ ${escapeHtml(name)} — ${escapeHtml(res.error || 'Pratinjau tidak tersedia')}</div>`;
       return;
     }
 
+    const url = res.url;
     const sizeBadge = sizeLabel ? ` <small>(${escapeHtml(sizeLabel)})</small>` : '';
+    const dlBtn = `<button type="button" class="btn-secondary wf-inline-dl-btn" data-inline-dl-id="${escapeHtml(mediaId)}" data-inline-dl-url="${escapeHtml(downloadUrl)}" data-inline-dl-name="${escapeHtml(name)}" style="padding:3px 8px;font-size:10px;height:auto;">⬇ Unduh</button>`;
+
     if (category === 'Audio / Backsound') {
       el.innerHTML = `
         <div class="wf-media-player-card">
-          <div class="wf-media-player-title">🎵 ${escapeHtml(name)}${sizeBadge}</div>
+          <div class="wf-media-player-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>🎵 ${escapeHtml(name)}${sizeBadge}</span>${dlBtn}
+          </div>
           <audio controls src="${url}" style="width:100%;height:34px;"></audio>
         </div>
       `;
     } else if (category === 'Gambar / Desain') {
       el.innerHTML = `
         <div class="wf-media-player-card">
-          <div class="wf-media-player-title">🖼 ${escapeHtml(name)}${sizeBadge}</div>
-          <img src="${url}" alt="${escapeHtml(name)}" class="wf-media-img-preview" data-lightbox-src="${url}" data-lightbox-title="${escapeHtml(name)}" title="Klik untuk perbesar (Lightbox)" />
+          <div class="wf-media-player-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>🖼 ${escapeHtml(name)}${sizeBadge}</span>${dlBtn}
+          </div>
+          <img src="${url}" alt="" class="wf-media-img-preview" data-lightbox-src="${url}" data-lightbox-title="${escapeHtml(name)}" title="Klik untuk perbesar (Lightbox)" />
         </div>
       `;
       bindLightboxTriggers(el);
+    } else if (category === 'Dokumen') {
+      el.innerHTML = `
+        <div class="wf-media-player-card">
+          <div class="wf-media-player-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>📄 ${escapeHtml(name)}${sizeBadge}</span>${dlBtn}
+          </div>
+        </div>
+      `;
     } else {
       el.innerHTML = `
         <div class="wf-media-player-card">
-          <div class="wf-media-player-title">🎬 ${escapeHtml(name)}${sizeBadge}</div>
-          <video controls playsinline src="${url}" class="wf-media-video-preview"></video>
+          <div class="wf-media-player-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>🎬 ${escapeHtml(name)}${sizeBadge}</span>${dlBtn}
+          </div>
+          <video controls playsinline preload="metadata" src="${url}" class="wf-media-video-preview"></video>
         </div>
       `;
     }
+
+    el.querySelector('.wf-inline-dl-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      downloadAssetToDevice({ id: mediaId, mediaId, downloadUrl, name });
+    });
   });
   bindLightboxTriggers(containerEl);
 }
@@ -1204,7 +1524,6 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
             <div>
               <div class="wf-section-label" style="margin-bottom:2px;color:#FDE68A;">MEJA KERJA EDITOR · BAHAN MENTAH &amp; CAPCUT</div>
-              <small style="font-size:11px;color:rgba(255,255,255,0.68);">1 klik untuk unduh raw footage, salin script/brief ke clipboard, &amp; buka CapCut.</small>
             </div>
             <button type="button" id="btn-prep-capcut" class="btn-capcut">
               🎬 Siapkan &amp; Edit di CapCut
@@ -1217,6 +1536,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                 <div
                   class="wf-preview-slot"
                   data-preview-media-id="${escapeHtml(att.id)}"
+                  data-preview-download-url="${escapeHtml(att.downloadUrl || '')}"
                   data-preview-category="${escapeHtml(att.category || 'Video')}"
                   data-preview-name="${escapeHtml(att.name || 'Media Mentah Talent')}"
                   data-preview-size="${escapeHtml(att.sizeLabel || '')}"
@@ -1240,6 +1560,54 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
           ` : (!hasTalentMedia ? `<div class="wf-muted-hint">Belum ada bahan mentah dari Talent.</div>` : '')}
         </div>
       ` : ''}
+
+      ${roleKey === 'desainGrafis' ? (() => {
+        const designSourceFiles = [
+          ...getSlotAttachmentsList(item.assignedTeam?.talent),
+          ...getSlotAttachmentsList(item.assignedTeam?.editor),
+        ];
+        const designSourceLink = talentSlot.linkUrl || item.rawFootageUrl || '';
+        return `
+          <div class="wf-resource-card wf-design-card">
+            <div class="wf-section-label" style="margin-bottom:8px;color:#93C5FD;">MEJA KERJA DESAIN GRAFIS · BAHAN &amp; APLIKASI DESAIN</div>
+            <div class="wf-design-apps-row">
+              <button type="button" class="btn-design-app is-canva" data-design-app="canva">🎨 Canva</button>
+              <button type="button" class="btn-design-app is-figma" data-design-app="figma">📐 Figma</button>
+              <button type="button" class="btn-design-app is-ps" data-design-app="photoshop">🖥 Photoshop / Software Lokal</button>
+              <button type="button" class="btn-design-app is-other" data-design-app="other">✨ Lainnya</button>
+            </div>
+
+            ${designSourceFiles.length > 0 ? `
+              <div class="wf-attachments-grid" style="margin-top:10px;">
+                ${designSourceFiles.map(att => `
+                  <div
+                    class="wf-preview-slot"
+                    data-preview-media-id="${escapeHtml(att.id)}"
+                    data-preview-download-url="${escapeHtml(att.downloadUrl || '')}"
+                    data-preview-category="${escapeHtml(att.category || 'Gambar / Desain')}"
+                    data-preview-name="${escapeHtml(att.name || 'Bahan Desain')}"
+                    data-preview-size="${escapeHtml(att.sizeLabel || '')}"
+                  >
+                    <div class="wf-muted-hint">Memuat pratinjau ${escapeHtml(att.name)}...</div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${isValidHttpUrl(designSourceLink) ? `
+              <div class="wf-link-box" style="margin-top:8px;">
+                <div class="wf-link-url">${escapeHtml(designSourceLink)}</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+                  <a href="${escapeHtml(designSourceLink)}" target="_blank" rel="noopener noreferrer" class="btn-secondary wf-link-btn">
+                    Buka Tautan Bahan ↗
+                  </a>
+                  <button type="button" id="btn-copy-raw" class="btn-secondary wf-link-btn">Salin Link</button>
+                </div>
+              </div>
+            ` : (designSourceFiles.length === 0 ? `<div class="wf-muted-hint" style="margin-top:8px;">Belum ada berkas bahan dari tahap sebelumnya. Klik tombol aplikasi di atas untuk menyalin brief &amp; membuka ruang desain.</div>` : '')}
+          </div>
+        `;
+      })() : ''}
 
       <form id="wf-member-submit-form" novalidate class="wf-form-stack">
         ${roleKey === 'copywriter' ? `
@@ -1275,7 +1643,6 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                 <button type="button" id="btn-wf-add-more-files" class="btn-secondary wf-add-more-btn">
                   ＋ Tambah File Lagi
                 </button>
-                <small class="wf-col-hint" style="margin-top:0;">Menambahkan file baru tanpa menghapus file sebelumnya.</small>
               </div>
               <div id="wf-selected-file-preview" class="wf-selected-file-preview"></div>
             </div>
@@ -1289,9 +1656,6 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                 value="${escapeHtml(slot.linkUrl || (roleKey === 'talent' ? item.rawFootageUrl : item.outputUrl) || '')}"
                 placeholder="https://drive.google.com/... / Canva / Frame.io"
               />
-              <small class="wf-col-hint">
-                Anda dapat mengunggah puluhan file video/foto/audio sekaligus, menempel tautan Google Drive/Canva, atau mengisi keduanya.
-              </small>
             </div>
           </div>
         `}
@@ -1336,10 +1700,6 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
               `).join('')}
             </div>
           </div>
-
-          <small class="wf-dispatch-note">
-            👁 <strong>Tembusan Otomatis Ketua Tim:</strong> Meski dikirim langsung ke anggota divisi tertentu, posisi &amp; urgensi kartu tetap ter-update penuh di papan pantau <strong>Ketua Tim</strong> (bisa ACC, Undo, atau Revisi/Recall).
-          </small>
         </div>
 
         <div id="wf-member-error" class="form-error" role="alert" style="display:none;"></div>
@@ -1390,10 +1750,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
     bodyHtml = `
       ${isAccProposal ? `
         <div class="wf-approval-banner">
-          <div class="wf-section-label" style="color:var(--color-gold-ink);">PENGAJUAN JADWAL BARU (MENUNGGU ACC KETUA)</div>
-          <p style="font-size:12px;color:var(--color-ink-secondary);margin:4px 0 10px;">
-            Setujui pengajuan jadwal ini agar otomatis masuk ke antrean Tugas Baru divisi pertama.
-          </p>
+          <div class="wf-section-label" style="color:var(--color-gold-ink);margin-bottom:10px;">PENGAJUAN JADWAL BARU (MENUNGGU ACC KETUA)</div>
           <div class="wf-approval-actions">
             <button type="button" class="btn-primary" id="btn-wf-acc-approve">✓ ACC Jadwal</button>
             <button type="button" class="btn-secondary btn-danger-outline" id="btn-wf-acc-reject">✕ Tolak / Revisi Ide</button>
@@ -1403,10 +1760,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
       ${isSiapTayang ? `
         <div class="wf-approval-banner wf-publish-banner">
-          <div class="wf-section-label" style="color:#6EE7B7;">TAHAP AKHIR · SIAP TAYANG → PUBLIKASI</div>
-          <p style="font-size:12px;color:var(--color-ink-secondary);margin:4px 0 10px;">
-            Tempel tautan postingan yang sudah tayang (opsional) lalu klik tombol di bawah untuk memindahkan ke kolom <strong>Publikasi (Sudah Tayang)</strong>.
-          </p>
+          <div class="wf-section-label" style="color:#6EE7B7;margin-bottom:10px;">TAHAP AKHIR · SIAP TAYANG → PUBLIKASI</div>
           <div style="margin-bottom:10px;">
             <label class="form-label" for="wk-live-post-url">Link Postingan Live</label>
             <input id="wk-live-post-url" type="url" class="form-control" value="${escapeHtml(item.livePostUrl || '')}" placeholder="https://www.instagram.com/reel/... / TikTok / YouTube" />
@@ -1425,7 +1779,6 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         <div class="wf-published-banner">
           <div>
             <strong>📡 Konten Sudah Tayang (Publikasi)</strong>
-            <small>Seluruh tahapan produksi tuntas dan tercatat di Kalender serta Aset &amp; File.</small>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             ${hasLiveUrl ? `<a href="${escapeHtml(item.livePostUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary" style="height:34px;font-size:11.5px;">Lihat Postingan Live ↗</a>` : ''}
@@ -1436,7 +1789,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
       ${canReviewStage ? `
         <div class="wf-approval-banner ${item.submissionUrgency === 'Penting' ? 'is-urgent-banner' : ''}">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
             <div class="wf-section-label" style="margin-bottom:0;color:#FDE68A;">
               KEPUTUSAN KETUA TIM · ${escapeHtml(activeStage === 'review' ? 'REVIEW AKHIR' : `TAHAP ${reviewingDef?.label?.toUpperCase() || ''}`)}
             </div>
@@ -1445,14 +1798,9 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
           ${isDirectEstafet ? `
             <p class="wf-recall-hint">
-              ⚡ Tembusan Estafet Langsung: <strong>${escapeHtml(directSenderDef?.label || 'Tim')}</strong> → <strong>${escapeHtml(directNextDef?.label || 'Berikutnya')} (${escapeHtml(directNextAssignee)})</strong>.
-              Klik <strong>Revisi</strong> untuk <strong>menarik otomatis (Recall)</strong> tugas dari ${escapeHtml(directNextAssignee)}, atau klik <strong>↩ Kembalikan Alur</strong> untuk membatalkan perpindahan.
+              ⚡ Estafet: <strong>${escapeHtml(directSenderDef?.label || 'Tim')}</strong> → <strong>${escapeHtml(directNextDef?.label || 'Berikutnya')} (${escapeHtml(directNextAssignee)})</strong>
             </p>
-          ` : `
-            <p style="font-size:12px;color:rgba(255,255,255,0.78);margin:6px 0 10px;">
-              Klik <strong>ACC &amp; Lanjutkan</strong> untuk langsung menyetujui tanpa catatan, <strong>Revisi</strong> untuk mengisi catatan perbaikan, atau <strong>↩ Kembalikan Alur</strong> jika salah ACC.
-            </p>
-          `}
+          ` : ''}
 
           <div class="wf-approval-actions">
             <button type="button" class="btn-primary" id="btn-ketua-acc-next">
@@ -1496,16 +1844,78 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         ` : ''}
       </div>
 
-      <!-- Ringkasan Seluruh Hasil Kerja Tiap Divisi (Script, Video, Desain, Audio + Pratinjau IndexedDB) -->
+      <!-- Ringkasan Hasil Final & Unduh Langsung (Tahap Menunggu Review Akhir / Siap Tayang / Publikasi) -->
+      ${(activeStage === 'review' || isSiapTayang || isPublished) ? (() => {
+        const finalMediaList = [
+          ...getSlotAttachmentsList(item.assignedTeam?.editor),
+          ...getSlotAttachmentsList(item.assignedTeam?.desainGrafis),
+        ];
+        const fallbackFinalMedia = finalMediaList.length > 0 ? finalMediaList : getSlotAttachmentsList(item.assignedTeam?.talent);
+        const finalExtLink = item.assignedTeam?.editor?.linkUrl
+          || item.assignedTeam?.desainGrafis?.linkUrl
+          || item.outputUrl
+          || '';
+        return `
+          <div class="wf-resource-card wf-final-ready-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+              <div class="wf-section-label" style="margin-bottom:0;color:#6EE7B7;">📦 HASIL FINAL SIAP TAYANG &amp; UNDUH</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" id="btn-ketua-copy-script" class="btn-secondary" style="padding:5px 10px;font-size:11px;height:auto;">📋 Salin Teks</button>
+                ${fallbackFinalMedia.length > 0 ? `
+                  <button type="button" id="btn-ketua-download-final" class="btn-primary" style="padding:5px 12px;font-size:11px;height:auto;">
+                    ⬇ Download Video / Hasil Final (${fallbackFinalMedia.length})
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+
+            ${(item.script || item.caption) ? `
+              <div class="wf-readonly-text" style="margin-bottom:10px;">
+                <strong>Script:</strong>
+                <p>${item.script ? escapeHtml(item.script) : '<em>-</em>'}</p>
+                <strong>Caption:</strong>
+                <p>${item.caption ? escapeHtml(item.caption) : '<em>-</em>'}</p>
+              </div>
+            ` : ''}
+
+            ${fallbackFinalMedia.length > 0 ? `
+              <div class="wf-attachments-grid">
+                ${fallbackFinalMedia.map(att => `
+                  <div
+                    class="wf-preview-slot"
+                    data-preview-media-id="${escapeHtml(att.id)}"
+                    data-preview-download-url="${escapeHtml(att.downloadUrl || '')}"
+                    data-preview-category="${escapeHtml(att.category || 'Video')}"
+                    data-preview-name="${escapeHtml(att.name || 'Hasil Final')}"
+                    data-preview-size="${escapeHtml(att.sizeLabel || '')}"
+                  >
+                    <div class="wf-muted-hint">Memuat pratinjau ${escapeHtml(att.name)}...</div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
+            ${isValidHttpUrl(finalExtLink) ? `
+              <div style="margin-top:8px;">
+                <a href="${escapeHtml(finalExtLink)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">🔗 Buka Tautan Video / Hasil Final ↗</a>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      })() : ''}
+
+      <!-- Ringkasan Seluruh Hasil Kerja Tiap Divisi (Script, Video, Desain, Audio + Pratinjau Server/IndexedDB) -->
       <div class="wf-resource-card">
         <div class="wf-section-label">HASIL KERJA TERKUMPUL PER DIVISI</div>
         <div class="wf-division-review-list">
           ${activeRoleDefs.map(def => {
             const sl = item.assignedTeam[def.key];
-            const isDone = Boolean(sl?.done);
             const hasLink = isValidHttpUrl(sl?.linkUrl);
             const divAttachments = getSlotAttachmentsList(sl);
             const hasMedia = divAttachments.length > 0;
+            const hasTextDeliverable = Boolean(sl?.deliverable && String(sl.deliverable).trim());
+            const hasCopywriterContent = Boolean((item.script && item.script.trim()) || (item.caption && item.caption.trim()) || hasTextDeliverable);
+            const isActuallyDone = Boolean(sl?.done) && sl?.status === 'done';
             const divRevNote = String(sl?.catatanRevisi || sl?.revisionNote || '').trim();
             return `
               <div class="wf-div-review-item">
@@ -1516,8 +1926,8 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                     <span class="cal-prog-person">(${escapeHtml(sl?.assignee || def.label)})</span>
                     ${divAttachments.length > 1 ? `<span class="wf-attach-count-pill">${divAttachments.length} file</span>` : ''}
                   </div>
-                  <span class="cal-prog-status ${isDone ? 'is-done' : 'is-pending'}">
-                    ${isDone ? 'Selesai ✓' : sl?.status === 'waiting_acc' ? 'Menunggu ACC' : sl?.status === 'revision' ? 'Revisi' : 'Belum ✕'}
+                  <span class="cal-prog-status ${isActuallyDone ? 'is-done' : 'is-pending'}">
+                    ${isActuallyDone ? 'Selesai ✓' : sl?.status === 'waiting_acc' ? 'Menunggu ACC' : sl?.status === 'revision' ? 'Revisi' : 'Belum ✕'}
                   </span>
                 </div>
 
@@ -1529,10 +1939,12 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
 
                 ${def.key === 'copywriter' ? `
                   <div class="wf-readonly-text" style="margin-top:6px;">
-                    <strong>Script:</strong>
-                    <p>${item.script ? escapeHtml(item.script) : '<em>Belum dikirim.</em>'}</p>
-                    <strong>Caption:</strong>
-                    <p>${item.caption ? escapeHtml(item.caption) : '<em>Belum dikirim.</em>'}</p>
+                    ${hasCopywriterContent ? `
+                      <strong>Script:</strong>
+                      <p>${item.script ? escapeHtml(item.script) : (hasTextDeliverable ? escapeHtml(sl.deliverable) : '<em>-</em>')}</p>
+                      <strong>Caption:</strong>
+                      <p>${item.caption ? escapeHtml(item.caption) : '<em>-</em>'}</p>
+                    ` : `<span class="cal-dash">Belum ada naskah / caption yang dikirim.</span>`}
                   </div>
                 ` : `
                   <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">
@@ -1542,6 +1954,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                           <div
                             class="wf-preview-slot"
                             data-preview-media-id="${escapeHtml(att.id)}"
+                            data-preview-download-url="${escapeHtml(att.downloadUrl || '')}"
                             data-preview-category="${escapeHtml(att.category || 'Video')}"
                             data-preview-name="${escapeHtml(att.name || def.deliverableLabel)}"
                             data-preview-size="${escapeHtml(att.sizeLabel || '')}"
@@ -1552,8 +1965,10 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
                       </div>
                     ` : ''}
                     ${hasLink ? `<a href="${escapeHtml(sl.linkUrl)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">🔗 ${escapeHtml(def.deliverableLabel)} (Link) ↗</a>` : ''}
-                    ${!hasMedia && !hasLink && sl?.deliverable && isValidHttpUrl(sl.deliverable)
-                      ? `<a href="${escapeHtml(sl.deliverable)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">🔗 ${escapeHtml(def.deliverableLabel)} ↗</a>`
+                    ${!hasMedia && !hasLink && hasTextDeliverable
+                      ? (isValidHttpUrl(sl.deliverable)
+                        ? `<a href="${escapeHtml(sl.deliverable)}" target="_blank" rel="noopener noreferrer" class="wf-ext-link">🔗 ${escapeHtml(def.deliverableLabel)} ↗</a>`
+                        : `<span class="cl-muted" style="font-size:12px;">📎 ${escapeHtml(sl.deliverable)}</span>`)
                       : (!hasMedia && !hasLink ? `<span class="cal-dash">Belum ada hasil yang dikirim.</span>` : '')}
                   </div>
                 `}
@@ -1620,8 +2035,7 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
     <div class="modal-backdrop" id="wf-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wf-modal-title">
       <div class="panel modal-card nc-modal-card" style="width:min(${isKetua ? '720px' : '660px'}, 100%);">
         <button type="button" class="modal-close-btn" id="close-wf-modal" aria-label="Tutup modal">✕</button>
-        <span class="eyebrow">ALUR PRODUKSI · ${escapeHtml(role.toUpperCase())}</span>
-        <h2 id="wf-modal-title" style="font-size:19px;margin:6px 0 10px;">${escapeHtml(item.title)}</h2>
+        <h2 id="wf-modal-title" style="font-size:19px;margin:0 0 10px;">${escapeHtml(item.title)}</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
           <span class="platform-chip ${platClass}">${escapeHtml(item.platform)}</span>
           <span class="status-pill ${statusClass}">${item.isOverdue ? '⚑ ' : ''}${escapeHtml(getDisplayWorkflowStage(item))}</span>
@@ -1668,43 +2082,126 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
       copyToClipboard(raw, showToast, 'Link Raw Footage');
     });
 
-    // Tombol 1-Klik: Siapkan & Edit di CapCut (Khusus Meja Kerja Editor)
+    // Tombol 1-Klik: Siapkan & Edit di CapCut (Khusus Meja Kerja Editor — Auto-Download Semua Bahan Mentah + Salin Brief + Buka CapCut)
     document.querySelector('#btn-prep-capcut')?.addEventListener('click', async () => {
-      const talentSlot = item.assignedTeam?.talent || {};
-      const slug = String(item.title || 'konten').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 36);
-      const structuredName = `YMQ_RAW_${slug}_${item.pubDate || '2026'}`;
-
-      // 1. Unduh video mentah dari IndexedDB (jika tersedia)
-      let dlMsg = '';
-      const talentList = getSlotAttachmentsList(talentSlot);
-      const firstVideo = talentList.find(a => a.category === 'Video') || talentList[0];
-      if (firstVideo?.id) {
-        const dlRes = await downloadMediaBlob(firstVideo.id, structuredName);
-        if (dlRes.ok) {
-          dlMsg = `Video mentah "${dlRes.name}" diunduh`;
-        }
-      } else if (isValidHttpUrl(talentSlot.linkUrl || item.rawFootageUrl)) {
-        window.open(talentSlot.linkUrl || item.rawFootageUrl, '_blank', 'noopener,noreferrer');
-        dlMsg = 'Tautan Raw Footage dibuka';
+      const capBtn = document.querySelector('#btn-prep-capcut');
+      const origLabel = capBtn?.textContent || '🎬 Siapkan & Edit di CapCut';
+      if (capBtn) {
+        capBtn.disabled = true;
+        capBtn.textContent = '⏳ Menyiapkan bahan...';
       }
 
-      // 2. Salin Script, Caption & Brief Asli ke clipboard
-      const clipboardPayload = [
-        `TEMA: ${item.title}`,
-        `PLATFORM: ${item.platform} · DEADLINE: ${item.pubDate}`,
-        `\nBRIEF ASLI:\n${briefText || '-'}`,
-        `\nSCRIPT:\n${item.script || '-'}`,
-        `\nCAPTION:\n${item.caption || '-'}`,
-      ].join('\n');
       try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(clipboardPayload);
-        }
-      } catch {}
+        const talentSlot = item.assignedTeam?.talent || {};
+        const talentList = getSlotAttachmentsList(talentSlot);
 
-      // 3. Buka CapCut Editor
-      window.open('https://www.capcut.com/editor', '_blank', 'noopener,noreferrer');
-      showToast(`${dlMsg ? `${dlMsg}, ` : ''}Script/Brief disalin ke clipboard & CapCut Editor dibuka!`);
+        // 1. Auto-Download seluruh file bahan mentah Talent (jeda 300ms antar file)
+        let downloadedCount = 0;
+        if (talentList.length > 0) {
+          const dlStats = await downloadMultipleAssetsSequentially(talentList, 300);
+          downloadedCount = dlStats.downloadedCount;
+        } else if (isValidHttpUrl(talentSlot.linkUrl || item.rawFootageUrl)) {
+          window.open(talentSlot.linkUrl || item.rawFootageUrl, '_blank', 'noopener,noreferrer');
+        }
+
+        // 2. Salin Arahan Konten (Brief), Script, & Caption Copywriter ke clipboard
+        const clipboardPayload = [
+          `TEMA: ${item.title}`,
+          `PLATFORM: ${item.platform} · DEADLINE: ${item.pubDate}`,
+          `\nARAHAN KONTEN (BRIEF):\n${briefText || '-'}`,
+          `\nSCRIPT:\n${item.script || '-'}`,
+          `\nCAPTION:\n${item.caption || '-'}`,
+        ].join('\n');
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(clipboardPayload);
+          }
+        } catch {}
+
+        showToast(
+          downloadedCount > 0
+            ? `Mengunduh ${downloadedCount} file bahan mentah, naskah disalin, membuka CapCut...`
+            : 'Naskah & brief disalin ke clipboard, membuka CapCut...'
+        );
+
+        // 3. Beri jeda singkat (~850ms) agar unduhan terpicu sebelum membuka CapCut
+        setTimeout(() => {
+          window.open('https://www.capcut.com/editor', '_blank', 'noopener,noreferrer');
+        }, 850);
+      } finally {
+        if (capBtn && capBtn.isConnected) {
+          capBtn.disabled = false;
+          capBtn.textContent = origLabel;
+        }
+      }
+    });
+
+    // Tombol 1-Klik: Meja Kerja Desain Grafis (Canva, Figma, Photoshop/Lokal, Lainnya)
+    document.querySelectorAll('[data-design-app]').forEach(appBtn => {
+      appBtn.addEventListener('click', async () => {
+        const appKey = appBtn.dataset.designApp;
+        const appMeta = {
+          canva: { name: 'Canva', url: 'https://www.canva.com/' },
+          figma: { name: 'Figma', url: 'https://www.figma.com/' },
+          photoshop: { name: 'Photoshop / Software Lokal', url: '' },
+          other: { name: 'Aplikasi Desain Lokal', url: '' },
+        }[appKey] || { name: 'Aplikasi Desain', url: '' };
+
+        const origText = appBtn.textContent;
+        appBtn.disabled = true;
+        appBtn.textContent = '⏳ Menyiapkan...';
+
+        try {
+          const sourceFiles = [
+            ...getSlotAttachmentsList(item.assignedTeam?.talent),
+            ...getSlotAttachmentsList(item.assignedTeam?.editor),
+          ];
+
+          // 1. Auto-Download semua file bahan foto/media (jeda 300ms antar file)
+          let downloadedCount = 0;
+          if (sourceFiles.length > 0) {
+            const dlStats = await downloadMultipleAssetsSequentially(sourceFiles, 300);
+            downloadedCount = dlStats.downloadedCount;
+          }
+
+          // 2. Salin Arahan Konten (Brief), Script, & Caption ke clipboard
+          const clipboardPayload = [
+            `TEMA: ${item.title}`,
+            `PLATFORM: ${item.platform} · DEADLINE: ${item.pubDate}`,
+            `\nARAHAN KONTEN (BRIEF):\n${briefText || '-'}`,
+            `\nSCRIPT:\n${item.script || '-'}`,
+            `\nCAPTION:\n${item.caption || '-'}`,
+          ].join('\n');
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(clipboardPayload);
+            }
+          } catch {}
+
+          // 3. Tampilkan toast & buka aplikasi web (Canva / Figma) setelah jeda 850ms
+          if (appMeta.url) {
+            showToast(
+              downloadedCount > 0
+                ? `Mengunduh ${downloadedCount} file bahan, teks disalin, membuka ${appMeta.name}...`
+                : `Teks brief & naskah disalin, membuka ${appMeta.name}...`
+            );
+            setTimeout(() => {
+              window.open(appMeta.url, '_blank', 'noopener,noreferrer');
+            }, 850);
+          } else {
+            showToast(
+              downloadedCount > 0
+                ? `Mengunduh ${downloadedCount} file bahan & teks brief/naskah disalin. Siap dibuka di ${appMeta.name}!`
+                : `Teks brief & naskah disalin. Siap dibuka di ${appMeta.name}!`
+            );
+          }
+        } finally {
+          if (appBtn.isConnected) {
+            appBtn.disabled = false;
+            appBtn.textContent = origText;
+          }
+        }
+      });
     });
 
     // Multi-file upload unlimited (Video, Gambar/Foto, Audio) dengan grid thumbnail preview & tombol "+ Tambah File Lagi"
@@ -1801,16 +2298,64 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
     });
 
     // Simpan Draft (Copywriter)
-    document.querySelector('#btn-cw-draft')?.addEventListener('click', () => {
-      updateCopywriterWork({
-        id: item.id,
-        script: document.querySelector('#wf-script')?.value || '',
-        caption: document.querySelector('#wf-caption')?.value || '',
-        markReadyEdit: false,
-      });
-      closeModal();
-      showToast(`Draft naskah "${item.title}" disimpan ke sesi lokal.`);
-      renderApp();
+    const draftBtn = document.querySelector('#btn-cw-draft');
+    const sendBtn = document.querySelector('#btn-member-send');
+    const memberForm = document.querySelector('#wf-member-submit-form');
+    const errEl = document.querySelector('#wf-member-error');
+    let isSubmitting = false;
+
+    const showMemberError = (msg, focusEl = null) => {
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.style.display = 'block';
+        errEl.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      }
+      if (typeof showToast === 'function') showToast(msg);
+      if (focusEl && typeof focusEl.focus === 'function') focusEl.focus();
+    };
+
+    const clearMemberError = () => {
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.style.display = 'none';
+      }
+    };
+
+    draftBtn?.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (isSubmitting) return;
+      clearMemberError();
+
+      const scriptVal = document.querySelector('#wf-script')?.value || '';
+      const captionVal = document.querySelector('#wf-caption')?.value || '';
+      if (!scriptVal.trim() && !captionVal.trim()) {
+        showMemberError('Tulis minimal sebagian Script atau Caption sebelum menyimpan draft.', document.querySelector('#wf-script'));
+        return;
+      }
+
+      isSubmitting = true;
+      const origDraftLabel = draftBtn.textContent;
+      draftBtn.disabled = true;
+      if (sendBtn) sendBtn.disabled = true;
+      draftBtn.textContent = 'Menyimpan...';
+
+      try {
+        updateCopywriterWork({
+          id: item.id,
+          script: scriptVal,
+          caption: captionVal,
+          markReadyEdit: false,
+        });
+        closeModal();
+        showToast(`Draft naskah "${item.title}" berhasil disimpan.`);
+        renderApp();
+      } catch (err) {
+        isSubmitting = false;
+        draftBtn.disabled = false;
+        if (sendBtn) sendBtn.disabled = false;
+        draftBtn.textContent = origDraftLabel;
+        showMemberError(`Gagal menyimpan draft: ${err?.message || 'Terjadi kesalahan.'}`);
+      }
     });
 
     // Dynamic 2-step recipient dropdown: Pilih Divisi -> Pilih Nama Anggota
@@ -1842,13 +2387,16 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
     };
 
     targetDivSelect?.addEventListener('change', () => {
+      clearMemberError();
       syncTargetPersonOptions(targetDivSelect.value);
     });
 
-    // Submit Hasil Kerja Fleksibel (Wajib ACC Ketua atau Estafet 2-Tahap ke Anggota + Tembusan Ketua + Urgensi + IndexedDB)
-    document.querySelector('#wf-member-submit-form')?.addEventListener('submit', async (e) => {
+    // Submit Hasil Kerja Fleksibel (Wajib ACC Ketua atau Estafet 2-Tahap ke Anggota + Tembusan Ketua + Urgensi + IndexedDB + Backend MySQL)
+    memberForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const errEl = document.querySelector('#wf-member-error');
+      if (isSubmitting) return;
+      clearMemberError();
+
       const divVal = document.querySelector('#wf-target-division')?.value || 'ketua';
       const personVal = document.querySelector('#wf-target-person')?.value || '';
       const urgencyVal = document.querySelector('input[name="wf-urgency"]:checked')?.value || 'Biasa';
@@ -1856,8 +2404,8 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
       const targetMode = isDirect ? 'direct' : 'ketua';
       const directTargetKey = isDirect ? divVal : '';
       const directTargetAssignee = isDirect ? personVal : '';
+      const targetDef = directTargetKey ? TEAM_ROLE_DEFS.find(d => d.key === directTargetKey) : null;
 
-      const slot = item.assignedTeam?.[roleKey] || {};
       let payload = {
         id: item.id,
         roleKey,
@@ -1866,122 +2414,221 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         directTargetAssignee,
         urgency: urgencyVal,
       };
+      let pendingFileObjects = [];
 
       if (roleKey === 'copywriter') {
-        const sVal = document.querySelector('#wf-script')?.value.trim() || '';
-        const cVal = document.querySelector('#wf-caption')?.value.trim() || '';
+        const scriptEl = document.querySelector('#wf-script');
+        const captionEl = document.querySelector('#wf-caption');
+        const sVal = scriptEl?.value.trim() || '';
+        const cVal = captionEl?.value.trim() || '';
         if (!sVal || !cVal) {
-          if (errEl) {
-            errEl.textContent = 'Isi Script / Naskah dan Caption terlebih dahulu sebelum mengirim.';
-            errEl.style.display = 'block';
-          }
+          showMemberError(
+            'Isi Script / Naskah dan Caption terlebih dahulu sebelum mengirim.',
+            !sVal ? scriptEl : captionEl
+          );
           return;
         }
         payload.script = sVal;
         payload.caption = cVal;
       } else {
-        const linkVal = document.querySelector('#wf-media-link')?.value.trim() || '';
+        const linkEl = document.querySelector('#wf-media-link');
+        const linkVal = linkEl?.value.trim() || '';
         if (linkVal && !isValidHttpUrl(linkVal)) {
-          if (errEl) {
-            errEl.textContent = 'Tautan harus diawali https:// atau http://.';
-            errEl.style.display = 'block';
-          }
+          showMemberError('Tautan harus diawali https:// atau http://.', linkEl);
           return;
         }
         if (workingAttachments.length === 0 && !linkVal) {
-          if (errEl) {
-            errEl.textContent = 'Unggah minimal 1 file media atau tempel tautan hasil kerja terlebih dahulu.';
-            errEl.style.display = 'block';
-          }
+          showMemberError('Unggah minimal 1 file media atau tempel tautan hasil kerja terlebih dahulu.', linkEl);
           return;
-        }
-
-        const finalAttachments = [];
-        const pendingFiles = workingAttachments.filter(a => a.kind === 'pending' && a.file);
-        const savedExisting = workingAttachments.filter(a => a.kind === 'saved');
-        savedExisting.forEach(a => {
-          finalAttachments.push({
-            id: a.id,
-            name: a.name,
-            category: a.category,
-            sizeLabel: a.sizeLabel,
-            mimeType: a.mimeType || '',
-          });
-        });
-
-        if (pendingFiles.length > 0) {
-          const batchSaved = await saveMediaFilesBatch(
-            pendingFiles.map(p => p.file),
-            {
-              contentId: item.id,
-              contentTitle: item.title,
-              roleKey,
-              uploader: user.name,
-              uploaderInitials: user.avatar,
-              approved: false,
-            }
-          );
-          batchSaved.forEach(savedMedia => {
-            finalAttachments.push({
-              id: savedMedia.id,
-              name: savedMedia.name,
-              category: savedMedia.category,
-              sizeLabel: savedMedia.sizeLabel,
-              mimeType: savedMedia.mimeType || '',
-            });
-          });
-        }
-
-        payload.attachments = finalAttachments;
-        if (finalAttachments[0]) {
-          payload.mediaId = finalAttachments[0].id;
-          payload.mediaName = finalAttachments[0].name;
-          payload.mediaCategory = finalAttachments[0].category;
-          payload.mediaSizeLabel = finalAttachments[0].sizeLabel;
         }
         payload.linkUrl = linkVal;
       }
 
-      const res = submitRoleWorkFlexible(payload);
-      if (!res.ok) {
-        if (errEl) {
-          errEl.textContent = res.error || 'Gagal mengirim hasil kerja.';
-          errEl.style.display = 'block';
-        }
-        return;
+      isSubmitting = true;
+      const origSendText = sendBtn?.textContent || '✓ Kirim Hasil Kerja →';
+      if (sendBtn) {
+        sendBtn.disabled = true;
+        sendBtn.textContent = '⏳ Mengirim...';
       }
+      if (draftBtn) draftBtn.disabled = true;
 
-      if (pendingFiles.length > 0) {
-        syncUploadAssets(pendingFiles, {
-          contentId: item.id,
-          roleKey,
-          project: item.title,
-        }).catch(() => {});
-      }
-      syncPipelineSubmit(item.id, {
-        role_key: roleKey,
-        script_text: payload.script || '',
-        caption_text: payload.caption || '',
-        link_url: payload.linkUrl || '',
-        target_mode: payload.targetMode,
-        direct_target_key: payload.directTargetKey || '',
-        direct_target_assignee: payload.directTargetAssignee || '',
-        urgency: payload.urgency,
-      }).then((apiRes) => {
+      try {
+        let allServerAssetIds = [];
+
+        if (roleKey !== 'copywriter') {
+          const finalAttachments = [];
+          const pendingEntries = workingAttachments.filter(a => a.kind === 'pending' && a.file);
+          pendingFileObjects = pendingEntries.map(p => p.file);
+
+          const savedExisting = workingAttachments.filter(a => a.kind === 'saved');
+          savedExisting.forEach(a => {
+            finalAttachments.push({
+              id: a.id,
+              name: a.name,
+              category: a.category,
+              sizeLabel: a.sizeLabel,
+              mimeType: a.mimeType || '',
+            });
+            if (a.id && !String(a.id).startsWith('local-')) {
+              allServerAssetIds.push(String(a.id));
+            }
+          });
+
+          // 1. Unggah file baru ke backend server TERLEBIH DAHULU agar menghasilkan asset_ids yang valid
+          let uploadedServerRecords = [];
+          if (pendingFileObjects.length > 0) {
+            if (sendBtn) {
+              sendBtn.textContent = pendingFileObjects.length > 1
+                ? `⏳ Mengunggah ${pendingFileObjects.length} file...`
+                : '⏳ Mengunggah file...';
+            }
+
+            const uploadRes = await syncUploadAssets(pendingFileObjects, {
+              contentId: item.id,
+              roleKey,
+              project: item.title,
+              isApproved: false,
+            });
+
+            if (!uploadRes.ok) {
+              if (uploadRes.isTimeout) {
+                showMemberError('Upload file melewati batas waktu (timeout). Ukuran file mungkin terlalu besar atau koneksi lambat — coba kompres file atau gunakan kolom Tautan / Link.');
+                return;
+              }
+              if (uploadRes.isNetworkError) {
+                showMemberError('Gagal mengunggah file ke server: koneksi terputus atau ukuran file melebihi batas maksimum server. Silakan cek ukuran file atau gunakan kolom Tautan / Link.');
+                return;
+              }
+              const errMsg = uploadRes.status === 413
+                ? `Ukuran file terlalu besar melebihi batas server (${uploadRes.error || '413 Payload Too Large'}). Gunakan tautan Google Drive atau kompres video.`
+                : `Gagal mengunggah berkas ke server: ${uploadRes.error || 'Upload ditolak server.'}`;
+              showMemberError(errMsg);
+              return;
+            }
+
+            if (uploadRes.synced) {
+              const rawUploaded = uploadRes.data?.uploaded
+                || uploadRes.data?.assets
+                || uploadRes.data?.items
+                || (Array.isArray(uploadRes.data) ? uploadRes.data : (uploadRes.data?.asset_id ? [uploadRes.data] : []));
+              uploadedServerRecords = Array.isArray(rawUploaded) ? rawUploaded : [];
+              const newIds = uploadedServerRecords
+                .map(rec => rec?.asset_id || rec?.id)
+                .filter(Boolean)
+                .map(String);
+
+              if (newIds.length === 0) {
+                showMemberError('Upload selesai tetapi server tidak mengembalikan ID file (asset_ids). Silakan coba unggah ulang.');
+                return;
+              }
+              allServerAssetIds.push(...newIds);
+            }
+
+            // 2. Simpan lampiran ke state lokal & cache IndexedDB (non-fatal untuk file besar >50MB)
+            const MAX_IDB_CACHE_BYTES = 50 * 1024 * 1024;
+            for (let idx = 0; idx < pendingEntries.length; idx += 1) {
+              const entry = pendingEntries[idx];
+              const srvRec = uploadedServerRecords[idx];
+              const resolvedId = srvRec?.asset_id || srvRec?.id || `local-${Date.now()}-${idx}`;
+              let idbSaved = null;
+
+              if (entry.file && entry.file.size <= MAX_IDB_CACHE_BYTES) {
+                try {
+                  const batchRes = await saveMediaFilesBatch([entry.file], {
+                    contentId: item.id,
+                    contentTitle: item.title,
+                    roleKey,
+                    uploader: user.name,
+                    uploaderInitials: user.avatar,
+                    approved: false,
+                  });
+                  idbSaved = batchRes?.[0] || null;
+                } catch {
+                  // Abaikan kegagalan cache IndexedDB jika file sudah terunggah ke server
+                }
+              }
+
+              finalAttachments.push({
+                id: srvRec?.asset_id || idbSaved?.id || resolvedId,
+                name: srvRec?.file_name || idbSaved?.name || entry.name,
+                category: srvRec?.asset_category || idbSaved?.category || entry.category,
+                sizeLabel: srvRec?.size_label || idbSaved?.sizeLabel || entry.sizeLabel,
+                mimeType: srvRec?.mime_type || idbSaved?.mimeType || entry.mimeType || '',
+                url: srvRec?.download_url || '',
+              });
+            }
+          }
+
+          allServerAssetIds = [...new Set(allServerAssetIds)];
+
+          payload.attachments = finalAttachments;
+          payload.assetIds = allServerAssetIds;
+          if (finalAttachments[0]) {
+            payload.mediaId = finalAttachments[0].id;
+            payload.mediaName = finalAttachments[0].name;
+            payload.mediaCategory = finalAttachments[0].category;
+            payload.mediaSizeLabel = finalAttachments[0].sizeLabel;
+          }
+        }
+
+        if (sendBtn) {
+          sendBtn.textContent = '⏳ Mengirim...';
+        }
+
+        const apiRes = await syncPipelineSubmit(item.id, {
+          role_key: roleKey,
+          script_text: payload.script || '',
+          caption_text: payload.caption || '',
+          script: payload.script || '',
+          caption: payload.caption || '',
+          asset_ids: allServerAssetIds,
+          link_url: payload.linkUrl || '',
+          target_mode: payload.targetMode,
+          target_role: isDirect && targetDef ? targetDef.label : 'Ketua Tim',
+          direct_target_key: payload.directTargetKey || '',
+          direct_target_assignee: payload.directTargetAssignee || '',
+          urgency: payload.urgency,
+          urgency_level: payload.urgency,
+          submission_urgency: payload.urgency,
+        });
+
         if (!apiRes.ok && !apiRes.isNetworkError) {
-          showToast(`Tersimpan lokal, namun gagal sinkron ke server: ${apiRes.error}`);
+          showMemberError(`Gagal mengirim ke server: ${apiRes.error || 'Permintaan ditolak oleh server.'}`);
+          return;
         }
-      });
 
-      closeModal();
-      const targetDef = directTargetKey ? TEAM_ROLE_DEFS.find(d => d.key === directTargetKey) : null;
-      const targetPersonLabel = directTargetAssignee || targetDef?.label || '';
-      showToast(
-        isDirect && targetDef
-          ? `"${item.title}" langsung dikirim ke ${targetPersonLabel} (${targetDef.label}) + tembusan papan Ketua Tim (Urgensi: ${urgencyVal}).`
-          : `"${item.title}" dikirim untuk ACC Ketua Tim (Urgensi: ${urgencyVal}).`
-      );
-      renderApp();
+        const res = submitRoleWorkFlexible(payload);
+        if (!res.ok) {
+          showMemberError(res.error || 'Gagal menyimpan hasil kerja.');
+          return;
+        }
+
+        closeModal();
+        const targetPersonLabel = directTargetAssignee || targetDef?.label || '';
+        showToast(
+          isDirect && targetDef
+            ? `"${item.title}" langsung dikirim ke ${targetPersonLabel} (${targetDef.label}) + tembusan papan Ketua Tim (Urgensi: ${urgencyVal}).`
+            : `"${item.title}" dikirim untuk ACC Ketua Tim (Urgensi: ${urgencyVal}).`
+        );
+        renderApp();
+
+        if (apiRes.synced) {
+          syncWorkspaceFromBackend().then((s) => {
+            if (s?.ok) renderApp();
+          }).catch(() => {});
+        }
+      } catch (err) {
+        showMemberError(`Terjadi kesalahan saat mengirim hasil kerja: ${err?.message || 'Coba lagi.'}`);
+      } finally {
+        isSubmitting = false;
+        if (sendBtn && sendBtn.isConnected) {
+          sendBtn.disabled = false;
+          sendBtn.textContent = origSendText;
+        }
+        if (draftBtn && draftBtn.isConnected) {
+          draftBtn.disabled = false;
+        }
+      }
     });
   }
 
@@ -1993,6 +2640,44 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
       item.assignedTeam?.[item.pendingChairmanReviewRole]?.targetMode === 'direct'
         ? item.pendingChairmanReviewRole
         : '';
+
+    // Salin Script & Caption Final (Tahap Review Akhir / Siap Tayang)
+    document.querySelector('#btn-ketua-copy-script')?.addEventListener('click', () => {
+      const combined = `SCRIPT:\n${item.script || '-'}\n\nCAPTION:\n${item.caption || '-'}`;
+      copyToClipboard(combined, showToast, 'Script & Caption');
+    });
+
+    // Download Video / Hasil Final Langsung ke Perangkat (Tahap Review Akhir / Siap Tayang)
+    document.querySelector('#btn-ketua-download-final')?.addEventListener('click', async () => {
+      const dlBtn = document.querySelector('#btn-ketua-download-final');
+      const orig = dlBtn?.textContent || '⬇ Download Hasil Final';
+      const finalList = [
+        ...getSlotAttachmentsList(item.assignedTeam?.editor),
+        ...getSlotAttachmentsList(item.assignedTeam?.desainGrafis),
+      ];
+      const filesToDownload = finalList.length > 0 ? finalList : getSlotAttachmentsList(item.assignedTeam?.talent);
+      if (filesToDownload.length === 0) {
+        showToast('Belum ada file hasil final yang dapat diunduh.');
+        return;
+      }
+      if (dlBtn) {
+        dlBtn.disabled = true;
+        dlBtn.textContent = '⏳ Mengunduh...';
+      }
+      try {
+        const res = await downloadMultipleAssetsSequentially(filesToDownload, 300);
+        showToast(
+          res.downloadedCount > 0
+            ? `${res.downloadedCount} file hasil final berhasil diunduh ke folder Downloads!`
+            : 'Gagal mengunduh file hasil final dari server.'
+        );
+      } finally {
+        if (dlBtn && dlBtn.isConnected) {
+          dlBtn.disabled = false;
+          dlBtn.textContent = orig;
+        }
+      }
+    });
 
     // Tombol Kembalikan ke Alur Sebelumnya (Undo ACC)
     document.querySelector('#btn-ketua-undo-stage')?.addEventListener('click', () => {
@@ -2033,16 +2718,21 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
     });
 
     // ACC & Lanjutkan — TANPA wajib catatan!
-    document.querySelector('#btn-ketua-acc-next')?.addEventListener('click', () => {
+    document.querySelector('#btn-ketua-acc-next')?.addEventListener('click', async () => {
       const res = ketuaApproveStage({ id: item.id, roleKey: activeStage });
       if (!res.ok) {
         showToast(res.error || 'Gagal memproses ACC.');
         return;
       }
-      syncPipelineApprove(item.id, { role_key: activeStage }).catch(() => {});
       closeModal();
       showToast(`"${item.title}" di-ACC & dilanjutkan ke tahap ${res.item.status}! Media disinkron ke Aset & File.`);
       renderApp();
+
+      const apiRes = await syncPipelineApprove(item.id, { role_key: activeStage }).catch(() => ({ ok: false }));
+      if (apiRes?.synced) {
+        const refreshed = await syncWorkspaceFromBackend();
+        if (refreshed?.ok) renderApp();
+      }
     });
 
     // Toggle kotak Catatan Perbaikan HANYA saat klik tombol Revisi
@@ -2124,14 +2814,27 @@ export function openContentWorkflowModal(itemId, renderApp, showToast, opts = {}
         return;
       }
 
+      const nextStatus = document.querySelector('#wk-status')?.value || item.status;
+      const nextDeadline = document.querySelector('#wk-deadline')?.value || item.deadline;
+      const nextPriority = document.querySelector('#wk-priority')?.value || item.priority;
+      const nextNotes = document.querySelector('#wk-notes')?.value || '';
+
       updateContentByKetua({
         id: item.id,
         title,
-        status: document.querySelector('#wk-status')?.value || item.status,
-        deadline: document.querySelector('#wk-deadline')?.value || item.deadline,
-        priority: document.querySelector('#wk-priority')?.value || item.priority,
-        notes: document.querySelector('#wk-notes')?.value || '',
+        status: nextStatus,
+        deadline: nextDeadline,
+        priority: nextPriority,
+        notes: nextNotes,
       });
+      syncUpdateContent(item.id, {
+        title,
+        workflow_status: nextStatus,
+        pub_date: nextDeadline,
+        deadline_date: nextDeadline,
+        priority_level: nextPriority,
+        brief_arahan: nextNotes,
+      }).catch(() => {});
       closeModal();
       showToast(`Pengaturan "${title}" diperbarui.`);
       renderApp();

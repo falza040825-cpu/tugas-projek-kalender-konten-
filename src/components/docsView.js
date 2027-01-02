@@ -6,9 +6,7 @@ export function renderDocsView(activeDocKey = 'PRD') {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">GOVERNANCE / SOURCE OF TRUTH</div>
         <h1>Dokumen Acuan SOT</h1>
-        <p>Tiga dokumen acuan tunggal proyek sesuai kontrak kerja <code>AGENTS.md</code>.</p>
       </div>
       <button class="btn-secondary" data-route="Overview">
         ← Kembali ke Overview
@@ -54,9 +52,7 @@ export function renderDocsView(activeDocKey = 'PRD') {
       <div class="panel">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--color-border);">
           <div>
-            <span class="eyebrow">${currentDoc.filename}</span>
-            <h2 style="font-size: 20px; margin: 4px 0 6px;">${currentDoc.title}</h2>
-            <p style="font-size: 12px; color: var(--color-ink-secondary); margin: 0;">${currentDoc.subtitle}</p>
+            <h2 style="font-size: 20px; margin: 0 0 6px;">${currentDoc.title}</h2>
           </div>
           <span class="role-badge-pill">${currentDoc.status}</span>
         </div>

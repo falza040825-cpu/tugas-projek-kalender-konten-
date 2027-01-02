@@ -419,7 +419,6 @@ export function renderLogin(tabOverride = null) {
                       <div class="slide-brand-head">
                         <div class="sf-logo-box" aria-hidden="true">SF</div>
                         <div>
-                          <span class="slide-brand-eyebrow">STUDIOFLOW · TIM KREATIF YMQ</span>
                           <h2 class="slide-form-title">Sign In</h2>
                         </div>
                       </div>
@@ -480,10 +479,6 @@ export function renderLogin(tabOverride = null) {
                         </button>
                       </form>
 
-                      <div class="slide-prod-note" style="margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);font-size:11px;color:rgba(244,244,245,0.72);line-height:1.45;">
-                        🔒 Masuk menggunakan email dan kata sandi resmi Anda. Belum aktif? Hubungi Ketua Tim lalu pilih <strong>Aktivasi Akun</strong>.
-                      </div>
-
                       <button type="button" class="slide-mobile-switch" data-auth-tab="activate">
                         Belum aktif? <span>Aktivasi Akun Baru →</span>
                       </button>
@@ -499,7 +494,6 @@ export function renderLogin(tabOverride = null) {
                       <div class="slide-brand-head">
                         <div class="sf-logo-box" aria-hidden="true">SF</div>
                         <div>
-                          <span class="slide-brand-eyebrow">INVITE-ONLY · ANGGOTA BARU</span>
                           <h2 class="slide-form-title">Aktivasi Akun</h2>
                         </div>
                       </div>
@@ -562,10 +556,6 @@ export function renderLogin(tabOverride = null) {
                         </button>
                       </form>
 
-                      <p class="slide-invite-note">
-                        Role (<strong>Copywriter</strong> / <strong>Editor</strong>) otomatis mengikuti undangan Ketua Tim.
-                      </p>
-
                       <button type="button" class="slide-mobile-switch" data-auth-tab="signin">
                         Sudah punya akun aktif? <span>Sign In →</span>
                       </button>
@@ -578,7 +568,6 @@ export function renderLogin(tabOverride = null) {
                         <div class="sliding-overlay-panel overlay-panel-left">
                           <div class="overlay-accent-line" aria-hidden="true"></div>
                           <div class="overlay-inner-copy">
-                            <span class="overlay-eyebrow">ANGGOTA BARU · STUDIOFLOW</span>
                             <h1 class="overlay-heading">Salam Kenal &amp; Selamat Bergabung!</h1>
                             <p class="overlay-subtext">
                               Senang menyambutmu di ruang kerja kreatif StudioFlow. Aktifkan akunmu dan mari berkolaborasi!
@@ -592,16 +581,12 @@ export function renderLogin(tabOverride = null) {
                               Sudah Punya Akun? Sign In
                             </button>
                           </div>
-                          <div class="overlay-footnote">
-                            Simulasi lokal <code>state/localStorage</code> · Tim Kreatif YMQ
-                          </div>
                         </div>
 
                         <!-- Panel B (Right half of track — Visible by Default on RIGHT in Sign In mode) -->
                         <div class="sliding-overlay-panel overlay-panel-right">
                           <div class="overlay-accent-line" aria-hidden="true"></div>
                           <div class="overlay-inner-copy">
-                            <span class="overlay-eyebrow">RUANG KERJA · TIM KREATIF YMQ</span>
                             <h1 class="overlay-heading">Selamat Bekerja!</h1>
                             <p class="overlay-subtext">
                               Mari buat karya terbaik hari ini bersama tim. Setiap ide dan naskahmu membawa manfaat.
@@ -614,9 +599,6 @@ export function renderLogin(tabOverride = null) {
                             >
                               Aktivasi Akun Baru
                             </button>
-                          </div>
-                          <div class="overlay-footnote">
-                            Simulasi lokal <code>state/localStorage</code> · Tim Kreatif YMQ
                           </div>
                         </div>
                       </div>
